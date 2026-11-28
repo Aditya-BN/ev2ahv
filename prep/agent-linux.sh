@@ -23,8 +23,6 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 [ "$(id -u)" -eq 0 ] || { echo "Run as root."; exit 2; }
-VENDOR=$(cat "${EV2AHV_DMI_VENDOR:-/sys/class/dmi/id/sys_vendor}" 2>/dev/null)
-if [[ "$VENDOR" == *Nutanix* ]]; then echo "refusing: this guest is already on AHV"; exit 2; fi
 do_() { if [ "$DRY" = true ]; then echo "[dry-run] $*"; else "$@"; fi; }
 json() { printf 'EV2AHV-JSON:{"mode":"%s","installed":%s,"user":%s,"lib":%s,"allow":%s}\n' "$CMD" "$1" \
   "$([ -n "$(id -u $USER_NAME 2>/dev/null)" ] && echo true || echo false)" "$([ -f $LIB/ev2ahv_agent.py ] && echo true || echo false)" \
