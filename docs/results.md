@@ -695,3 +695,29 @@ Left in the lab: nothing. `PC-userpass` was removed after the test (it duplicate
 Gotcha found: listing `admin` under cloud-config `users:` locks its password unless `lock_passwd: false` is set.
 Left running: `ev2ahv-appliance-4` (10.12.135.164, 0.3.9). Deleted: `ev2ahv-appliance-ova`, `ev2ahv-appliance-cd`, the OVA VMDK image.
 
+
+## D15/T13: backups and production impact on win22, 2026-11-28 (UTC; appliance-3 0.3.9)
+
+Plan `win22-ui-t4`, `ev2ahv-src-win22` (everRun HA, node1) and `ev2ahv-win22-app3`. Never both on. Full table, method and the recommended procedure are in
+docs/runbook.md section 7; the numbers:
+
+| Step | Result |
+|---|---|
+| Rollback via API (UI action) | AHV off, everRun source running, ping about 9 min after the start; F: 400/400, C: 399/399 on the source |
+| Windows Server Backup install | `Install-WindowsFeature Windows-Server-Backup` 558 s, no restart; 24 to 30 GiB expandable VHDX on C: as target V: |
+| Resync idle / alone (max_mbps 100, fixed by the appliance) | 186 s (vda 170.5 s, vdc 12.1 s), 0.45 GB sent; later the same idle resync took 334 s + 12 s (lab slower) |
+| wbadmin C:+F: alone (plan paused) | OK, 2085 s |
+| wbadmin with a resync started 100 s in | OK 2181 s; resync **1211 s**, 22.07 GB sent (5,262 chunks) against 0.45 GB idle |
+| First try, resync joined 13 min in | OK 1845 s; resync 568 s, 9.58 GB sent |
+| Failed try | wbadmin right after `delete backup -keepVersions:0` on the same target: C: failed ("device does not exist"); fresh VHDX per run after that |
+| Guest C: latency, avg ms read / write | idle 16.7 / 70.8; resync only 17.2 / 201; backup only 28.0 / 49.4; backup + resync 35.4 / 80.9 |
+| Node sdb / CPU | read await 3.3 to 6.1 ms (max 196), util 15.7 to 23.7 %, node CPU 70 to 79 % busy; idle 73.7 % |
+| VSS writers (`vssadmin list writers`) | 9 of 9 Stable before and after each run; 5 of 9 "Waiting for completion" with No error while a snapshot existed |
+| everRun snapshot (T13) | `vm-snapshot-create` with all volumes: `CANNOT_SNAPSHOT_INSUFFICIENT_FREE_SPACE` (SG 160.6 of 298 GiB used). Per-volume form not accepted by avcli's parser. No snapshot made; reading under a snapshot unverified |
+| Cutover, `final_verify: sample` (plan setting) | Completed; downtime **589.7 s**, final sync 400.8 s, conversion 68.9 s, last resync 350.7 s (T4 full: 877.2 / 678.6 s) |
+| On AHV | Nutanix AHV, 10.12.136.161, ports 3389 and 5985 open, F: 400/400 and C: 399/399 OK, both disks SCSI online |
+| wbadmin on AHV | OK 387 s (fresh target), writers Stable, C: read 6.5 / write 22.9 ms |
+
+Not done: two VMs at once (T13/T9, the Rocky pair is a colleague's), unlimited `max_mbps` (not settable on the appliance without root), a Stratus-side
+snapshot or backup, support's view. Lab end state: AHV `ev2ahv-win22-app3` ON, everRun source stopped, plan Completed. Left in the guest: `C:\ev2ahv-bk\target.vhdx` (13.4 GiB,
+C: has 33 GiB free), Windows Server Backup installed, the backup catalog. The 15-minute schedule is unchanged.

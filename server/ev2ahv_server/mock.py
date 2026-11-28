@@ -6,6 +6,7 @@ contacts everRun or Prism.
 import time
 
 from . import cutover_sched
+from . import notify
 
 GiB = 1 << 30
 
@@ -17,11 +18,12 @@ SUBNETS = [{"id": "sn-136", "name": "vlan136", "type": "VLAN"}, {"id": "sn-135",
 
 
 def _vm(id_, name, os_type, os_name, avail, node, cpu, mem, disks, gib, ip, mac, power="On", warnings=(),
-        fw="bios"):
+        fw="bios", extra_nics=()):
     return {"id": id_, "name": name, "os_type": os_type, "os_name": os_name, "power_state": power,
             "availability": avail, "active_node": node, "vcpus": cpu, "memory_mib": mem, "firmware": fw,
             "disks": disks, "total_bytes": int(gib * GiB),
-            "nics": [{"network": "sharednetwork0", "mac": mac, "ip": ip}], "warnings": list(warnings)}
+            "nics": [{"network": "sharednetwork0", "mac": mac, "ip": ip, "model": "virtio"}] + list(extra_nics),
+            "warnings": list(warnings)}
 
 
 WORKLOADS = [
@@ -37,6 +39,9 @@ WORKLOADS = [
         "00:04:fc:40:61:12"),
     _vm("w-scada-hist", "scada-historian", "windows", "Windows Server 2016", "FT", "node1", 4, 16384, 2, 250,
         "10.12.136.60", "00:04:fc:40:61:13", warnings=["Guest has 2 NICs on the same network"]),
+    _vm("w-erp-gw01", "erp-gw01", "linux", "RHEL 8.10", "HA", "node1", 2, 4096, 1, 40, "10.12.136.80",
+        "00:04:fc:40:61:15", extra_nics=[{"network": "sharednetwork1", "mac": "00:04:fc:40:61:25", "ip": "192.168.50.80",
+                                         "model": "virtio"}]),
     _vm("w-old-nt", "legacy-hmi", "other", "Windows XP Embedded", "HA", "node0", 1, 1024, 1, 20, "10.12.136.70",
         "00:04:fc:40:61:14", power="Off", warnings=["Unsupported guest OS: migrate as-is, no guest preparation"]),
 ]
@@ -104,7 +109,33 @@ def seed(store):
     st = store.get("plan", "pl-mes")
     st["vms"][0]["error"] = "Source node node0 unreachable over SSH (timeout after 30 s)"
     store.put("plan", st)
+    _history(store, now)
     store.event("info", "Mock data loaded (no lab systems are contacted in mock mode)")
+
+
+def _history(store, now):
+    """Audit history and a stored cutover result for the completed demo plan, so the migration report has content."""
+    p = store.get("plan", "pl-wave1")
+    base = now - 30 * 3600 + 300
+    done = base + 26 * 3600
+    p["started_by"] = "nutanix"
+    v = p["vms"][0]
+    v["last_sync_at"] = done - 900
+    v["cutover_result"] = {"completed_at": done, "target_vm_id": v["target_vm_id"], "downtime_seconds": 451.0,
+                           "final_sync_seconds": 364.0, "final_verify": "full", "final_verified_rounds": 1,
+                           "final_sync_sent_bytes": 612 << 20, "verify": {"power": "ON", "reachable": "10.12.136.162:22"}}
+    store.put("plan", p)
+    n, vm = p["name"], v["name"]
+    rows = [(base - 300, "info", None, "nutanix started plan " + n), (base, "info", vm, "guest-prep started"),
+            (base + 240, "info", vm, "guest-prep + prep-check finished"), (base + 250, "info", vm, "seed started"),
+            (base + 3100, "info", vm, "seed finished"), (base + 3600 * 5, "info", vm, "resync started"),
+            (base + 3600 * 5 + 160, "info", vm, "resync finished"), (base + 3600 * 15, "info", vm, "resync started"),
+            (base + 3600 * 15 + 140, "info", vm, "resync finished"),
+            (done - 1000, "info", vm, "nutanix: cutover " + vm), (done - 990, "info", vm, "cutover started"),
+            (done, "info", vm, "cutover finished")]
+    with store.db:
+        store.db.executemany("INSERT INTO events(time,severity,plan,vm,message) VALUES(?,?,?,?,?)",
+                             [(t, sev, n, who, msg) for t, sev, who, msg in rows])
 
 
 RATE = 0.6   # mock seed speed, percent of the VM per tick
@@ -143,15 +174,19 @@ def simulate(store, lock, finish, bump):
                         if v["seed_percent"] >= 100:
                             v["status"], v["last_sync_at"] = "Ready to Cutover", time.time()
                             store.event("info", "Seed complete, ready to cut over", plan=p["name"], vm=v["name"])
+                            notify.emit(store, "ready", p["name"], v["name"])
                         dirty = True
                     elif s == "Cutover in Progress" and age > 15:
                         v["status"], v["target_vm_id"] = "Completed", f"tvm-{v['id']}"
                         v["target_vm_url"] = "https://10.12.135.196:9440/"
                         v["cutover_result"] = {"completed_at": time.time(), "target_vm_id": v["target_vm_id"],
                                                "downtime_seconds": 451.0, "final_sync_seconds": 364.0,
-                                               "verify": {"power": "ON"}}
+                                               "final_verify": "full", "final_verified_rounds": 1,
+                                               "final_sync_sent_bytes": 612 << 20,
+                                               "verify": {"power": "ON", "reachable": "10.12.136.162:22"}}
                         store.event("info", "Cutover complete, downtime 7m 31s (mock)", plan=p["name"],
                                     vm=v["name"])
+                        notify.emit(store, "cutover", p["name"], v["name"])
                         dirty = True
                     elif s == "Completed" and ((p.get("vm_settings") or {}).get(v["id"]) or {}).get(
                             "post_cutover_cleanup") and not v.get("cleanup_done") and age > 5:
@@ -173,6 +208,7 @@ def simulate(store, lock, finish, bump):
                         store.event("warning", "Rolled back: AHV VM off, source VM " +
                                     ("left powered off as configured" if off else "on") + " (mock)", plan=p["name"],
                                     vm=v["name"])
+                        notify.emit(store, "rollback", p["name"], v["name"])
                         dirty = True
                     elif s == "Testing" and age > 10:
                         v["status"], v["test_vm_id"] = "Tested", f"test-{v['id']}"
