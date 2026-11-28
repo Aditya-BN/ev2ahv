@@ -17,6 +17,8 @@ import yaml
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ev2ahv import credentials, everrun, everrun_api, plan as planlib  # noqa: E402
 from ev2ahv.prism import Prism  # noqa: E402
+from .nicmap import NicMapError, resolve_nic_subnets  # noqa: E402
+from . import notify  # noqa: E402
 
 DATA = os.path.expanduser("~/.local/share/ev2ahv/ui")
 SECRETS = os.path.expanduser("~/.config/ev2ahv/ui-secrets")
@@ -176,7 +178,8 @@ def _everrun_workloads(nodes, settings=None):
                     "availability": "",   # filled from the everRun web API by _fill_availability
                     "active_node": host, "vcpus": info["vcpus"], "memory_mib": info["memory_mib"],
                     "firmware": info["firmware"], "disks": len(info["disks"]), "total_bytes": size,
-                    "nics": [{"network": "sharednetwork", "mac": n["mac"], "ip": None} for n in info["nics"]],
+                    "nics": [{"network": n.get("network") or "sharednetwork", "mac": n["mac"], "ip": None,
+                              "model": n.get("model")} for n in info["nics"]],
                     "warnings": warn})
     return out
 
@@ -265,7 +268,6 @@ def engine_plan(plan, vm, src, wl, secret, settings):
     vs = (plan.get("vm_settings") or {}).get(vm["id"]) or {}
     prep = plan["prep"]
     nm = plan.get("network_map") or []
-    subnet = nm[0]["target_subnet"] if nm else None
     if src["type"] == "plans":
         p = planlib.load(wl["_file"])
         if (settings.get("writer") or DEFAULT_WRITER).get("local"):
@@ -275,7 +277,7 @@ def engine_plan(plan, vm, src, wl, secret, settings):
             raise LiveError(f"Name guard: only {guard_prefix(settings)}* source VMs can be migrated. "
                             "Change it in Appliance Settings")
         info = everrun.discover(vm["name"], src["node_addresses"])
-        p = everrun.build_plan(info, vs.get("target_name") or vm["name"], subnet or "VLAN136", "avcli",
+        p = everrun.build_plan(info, vs.get("target_name") or vm["name"], None, "avcli",
                                writer=settings.get("writer") or DEFAULT_WRITER, disk_bus=vs.get("disk_bus") or "scsi",
                                plan_name=f"ui-{plan['name']}-{vm['name']}")
         # everRun web API (no Java); the password reaches the command only through EV2AHV_EVERRUN_PASS
@@ -289,7 +291,7 @@ def engine_plan(plan, vm, src, wl, secret, settings):
     if plan.get("project") and plan["project"] != "None":
         t["project"] = plan["project"]
     tests = [m.get("test_subnet") for m in plan.get("network_map") or [] if m.get("test_subnet")]
-    if tests:   # D8d: test migration boots the clone here (new MACs)
+    if tests:   # D8d: test migration boots the clone here (new MACs); NICs without a test subnet of their own use this one
         t["test_subnet"] = tests[0]
     for k_ui, k_eng in (("vcpus", "cores"), ("memory_mib", "memory_mib"), ("firmware", "firmware"),
                         ("disk_bus", "disk_bus"), ("convert_to_scsi", "convert_to_scsi")):
@@ -308,9 +310,23 @@ def engine_plan(plan, vm, src, wl, secret, settings):
         t["cluster"] = plan["cluster"]
     if plan.get("container"):
         t["container"] = plan["container"]
-    for n in p.get("nics") or []:
-        if subnet:
-            n["subnet"] = subnet
+    nics = p.get("nics") or []
+    if nm or vs.get("nic_subnets") or src["type"] != "plans":   # a plan file with no mapping keeps its own subnets
+        # D29: plan files have no source network names; their NICs are matched by position only through overrides
+        try:
+            picks, warns = resolve_nic_subnets([{"network": n.get("source_network"), "mac": n.get("mac")} for n in nics],
+                                               nm, vs.get("nic_subnets"))
+        except NicMapError as e:
+            raise LiveError(str(e))
+        for w in warns:
+            log.warning("%s: %s", vm["name"], w)
+        for n, (sub, test_sub) in zip(nics, picks):
+            n["subnet"] = sub
+            if test_sub:
+                n["test_subnet"] = test_sub
+            else:
+                n.pop("test_subnet", None)
+    for n in nics:
         # D23: a NIC without a known MAC (plan-file sources) cannot keep one, whatever the wizard says
         n["keep_mac"] = bool(prep.get("retain_mac", True)) and bool(n.get("mac"))
     if src["type"] == "plans" and not p.get("guest"):
@@ -375,6 +391,14 @@ def cutover_summary(r, now=None):
     verify = {k: val for k, val in (r.get("verify") or {}).items() if isinstance(val, (str, int, float, bool))}
     out = {"completed_at": now or time.time(), "target_vm_id": r.get("vm"), "verify": verify}
     out.update({k: t[k] for k in TIMINGS if t.get(k) is not None})
+    if t.get("final_verify") in ("full", "sample", "none"):
+        out["final_verify"] = t["final_verify"]
+    fs = [d for d in (r.get("final_sync") or {}).values() if isinstance(d, dict)]
+    if fs:   # per disk: bytes sent, verified passes, and how the target was checked (sample->full if the sample differed)
+        out["final_sync_sent_bytes"] = sum(int(d.get("sent_bytes") or 0) for d in fs)
+        out["final_verified_rounds"] = min(int(d.get("verified_rounds") or 0) for d in fs)
+        out["final_verify"] = next((d["final_verify"] for d in fs if d.get("final_verify") == "sample->full"),
+                                   fs[0].get("final_verify") or out.get("final_verify"))
     return out
 
 
@@ -402,6 +426,10 @@ class Live:
 
     def settings(self):
         return self.store.get("settings", "settings") or {}
+
+    def _status(self, plan, vm):
+        p = self.store.get("plan", plan["id"]) or {}
+        return next((v["status"] for v in p.get("vms", []) if v["id"] == vm["id"]), None)
 
     # -- helpers to read-modify-write one VM under the lock
     def _update(self, pid, vid, fn):
@@ -510,12 +538,23 @@ class Live:
                 return
             if error:
                 self.store.event("error", f"{job['action']} failed: {error}", plan=plan["name"], vm=vm["name"])
+                notify.emit(self.store, "failed", plan["name"], vm["name"], f"{job['action']}: {error}")
                 self._update(plan["id"], vm["id"],
                              lambda p, v: v.update(fail_from=v["status"], status="Failed", error=f"{job['action']}: {error}",
                                                   phase=None, stage=None))
             else:
                 self.store.event("info", f"{' + '.join(ran)} finished", plan=plan["name"], vm=vm["name"])
-                self._update(plan["id"], vm["id"], lambda p, v: (on_done(p, v, result), v.update(phase=None, stage=None)))
+                prev = []
+
+                def done(p, v):
+                    prev.append(v.get("status"))
+                    on_done(p, v, result)
+                    v.update(phase=None, stage=None)
+                self._update(plan["id"], vm["id"], done)
+                kind = {("Seeding", "Ready to Cutover"): "ready", ("Cutover in Progress", "Completed"): "cutover",
+                        ("Rolling Back", "Ready to Cutover"): "rollback"}.get((prev[0] if prev else None, self._status(plan, vm)))
+                if kind:
+                    notify.emit(self.store, kind, plan["name"], vm["name"])
 
         threading.Thread(target=run, daemon=True, name=f"job-{vm['name']}").start()
 
