@@ -108,6 +108,10 @@ core, ~23 % disk utilisation). Use 50 when the guest is latency-sensitive or the
 speed (60 GiB allocated: about 10 min at 100 MiB/s). Hash-only resyncs read the same amount, so `sync.cbt: auto`
 (docs/cbt.md, experimental) cuts the load of a resync as well as its time.
 
+The console applies this default (D28): with no Bandwidth policy a seed or resync reads at 100 MiB/s. Policies (schedule,
+per environment or global, 0 = unlimited) and a plan override (`schedule.max_mbps`) replace it; the engine re-reads the
+limit from `<plan dir>/<vm>.rate` about every second between batches, so a schedule change applies mid-pass (server/ev2ahv_server/bandwidth.py).
+
 Backups and cutover (not tested, from the design): ev2ahv takes no snapshot and no VSS. After cutover the everRun-side
 backup job for the source fails (the VM is stopped); an in-guest backup agent will usually need a full backup because
 disk IDs change. A QEMU-level backup on the same guest could clash with the dirty bitmaps, so keep `sync.cbt` off there.
