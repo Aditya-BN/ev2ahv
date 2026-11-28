@@ -76,6 +76,7 @@ class Nic(BaseModel):
     network: str
     mac: str
     ip: Optional[str] = None
+    model: Optional[str] = Field(None, description="source NIC model (virtio, e1000, ...)")
 
 
 class Workload(BaseModel):
@@ -125,6 +126,7 @@ class VmSettings(BaseModel):
     firmware: Optional[Literal["bios", "uefi"]] = None
     timezone: Optional[str] = None
     guest_address: Optional[str] = Field(None, description="IP the server uses to reach the guest for automatic prep")
+    nic_subnets: Dict[str, str] = Field(default_factory=dict, description="D29 per-NIC override: NIC index (0 = first NIC, as text) to target subnet name. A NIC without an entry uses the network mapping of its source network")
     cbt: Literal["off", "auto"] = Field("off", description="changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md)")
     final_verify: Literal["full", "sample", "none"] = Field("full", description="how the final sync checks the target after its source pass: full (hash the target too, default), sample (compare a random 1 percent), none (trust the recorded digests); docs/cbt.md")
 
@@ -180,6 +182,9 @@ class CutoverResult(BaseModel):
     image_upload_seconds: Optional[float] = None
     conversion_seconds: Optional[float] = None
     last_resync_seconds: Optional[float] = None
+    final_verify: Optional[str] = Field(None, description="final sync check mode used: full, sample, sample->full or none")
+    final_verified_rounds: Optional[int] = Field(None, description="verified passes of the final sync (0 = target not hashed in full)")
+    final_sync_sent_bytes: Optional[int] = Field(None, description="bytes the final sync sent to the target")
     verify: Dict[str, object] = Field(default_factory=dict, description="power state and reachability seen by verify")
 
 
@@ -237,6 +242,7 @@ class Plan(BaseModel):
     schedule: Schedule = Field(default_factory=Schedule)
     status: PlanStatus = "Not Started"
     started_at: Optional[float] = None
+    started_by: Optional[str] = None
     data_migrated_bytes: int = 0
     counts: VmCounts = Field(default_factory=VmCounts)
     vms: List[PlanVm] = Field(default_factory=list)
