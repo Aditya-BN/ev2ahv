@@ -1,8 +1,8 @@
 """The migration workflow. Every step is idempotent and records progress in SQLite.
 The source is only ever read, stopped and started. It is never modified or deleted."""
-import base64, copy, fcntl, logging, os, re, shlex, socket, subprocess, time
+import base64, copy, fcntl, json, logging, os, re, shlex, socket, subprocess, time
 
-from . import builder, cbt, engine, guest as guestlib, target as tgt
+from . import agent as agentlib, builder, cbt, engine, guest as guestlib, target as tgt
 from .readers import make_reader
 from .state import State
 from .transport import BlockdTransport, BlockEndpoint, LocalTransport, SshTransport
@@ -85,9 +85,28 @@ class Migration:
                                 s.get("port", 22), s.get("sudo", False), os.path.join(tgt.CONFIG, "known_hosts"))
         return LocalTransport(sudo=s.get("sudo", False))
 
-    def reader(self, disk):
-        return make_reader(self.p["source"], disk, self.chunk, os.path.join(tgt.CONFIG, "id_ed25519"),
-                           os.path.join(tgt.CONFIG, "known_hosts"))
+    def reader(self, disk, final=False):
+        src = self.p["source"]
+        kh = os.path.join(tgt.CONFIG, "known_hosts")
+        if src["type"] == "agent":
+            a = src["agent"]
+            if final and a["final"] == "shutdown":   # the guest is off: read the volumes where everRun keeps them
+                return make_reader(dict(a["fallback"], max_mbps=a["fallback"].get("max_mbps", src.get("max_mbps", 0))),
+                                   dict(disk, path=disk["fallback_path"]), self.chunk, os.path.join(tgt.CONFIG, "id_ed25519"), kh)
+            return make_reader(dict(src, agent=dict(a, key=agentlib.agent_key(self.dir, src))), disk, self.chunk,
+                               os.path.join(tgt.CONFIG, "id_ed25519"), kh)
+        return make_reader(src, disk, self.chunk, os.path.join(tgt.CONFIG, "id_ed25519"), kh)
+
+    @property
+    def agent_freeze(self):
+        s = self.p["source"]
+        return s["type"] == "agent" and s["agent"]["final"] == "freeze"
+
+    def agent_install(self):
+        return agentlib.run_installer(self.p, self.dir, "install", self.dry_run)
+
+    def agent_remove(self):
+        return agentlib.run_installer(self.p, self.dir, "remove", self.dry_run)
 
     def staging(self):
         return self.state.get("staging", {})
@@ -274,6 +293,24 @@ class Migration:
                 finally:
                     r.close()
             check(f"Source disk {d['name']}", src)
+        if self.p["source"]["type"] == "agent":
+            def agent_report():
+                r = self.reader(self.p["disks"][0])
+                try:
+                    rep = json.loads(r.t.run(r.t.helper_cmd("check")))
+                finally:
+                    r.close()
+                bad = [d["path"] for d in rep["disks"] if "error" in d]
+                if bad:
+                    raise RuntimeError(f"agent cannot open {bad}")
+                direct = all(d.get("o_direct") for d in rep["disks"])
+                if self.agent_freeze and not rep["freeze"]:
+                    raise RuntimeError("no filesystem on the plan's disks can be frozen")
+                return (f"agent v{rep['agent_version']} on {rep['hostname']}, O_DIRECT {'yes' if direct else 'no (buffered reads)'}, "
+                        f"final sync: {self.p['source']['agent']['final']}"
+                        + (f", would freeze {len(rep['freeze'])} filesystem(s): " + ", ".join(f['mount'] for f in rep['freeze'])
+                           if self.agent_freeze else ""))
+            check("Agent in the guest", agent_report)
         checks += self.guest_checks()
         # after the guest checks: they read the facts that decide whether the VM boots on SCSI directly (D9)
         if self.wants_conversion() and (self.p.get("guest") or {}).get("os") == "windows":
@@ -397,7 +434,7 @@ class Migration:
     def _sync_all(self, verify=False, final=False):
         results = {}
         for disk in self.p["disks"]:
-            reader = self.reader(disk)
+            reader = self.reader(disk, final=final)
             try:
                 size = reader.size()
                 if self.dry_run:
@@ -437,12 +474,32 @@ class Migration:
             self.timing(last_resync_seconds=round(time.time() - began, 1))
         return res
 
+    def _prism_power(self, power, action):
+        """Pluggable power provider (D25): the source is an AHV VM (lab) or any VM Prism can power. Returns text like the
+        command providers do: stopped / running."""
+        name = power["vm"]
+        self.prism.extra_owned.add(name)
+        vm = self.prism.vm_by_name(name)
+        if not vm:
+            raise RuntimeError(f"source VM {name} not found in Prism")
+        if action == "status":
+            return "stopped" if vm.get("powerState") == "OFF" else "running"
+        if action == "stop":      # a frozen guest cannot shut down cleanly: its data is already consistent on disk
+            self.prism.power(vm["extId"], "power-off" if self.state.get("frozen_final") else "guest-shutdown")
+        elif action == "start":
+            self.prism.power(vm["extId"], "power-on")
+        return ""
+
     def _source_power(self, action):
         power = self.p["source"].get("power") or {}
+        if power.get("provider") == "prism":
+            return self._prism_power(power, action)
         cmd = power.get(action)
+        if action == "stop" and self.state.get("frozen_final") and power.get("stop_hard"):
+            cmd = power["stop_hard"]     # a frozen guest cannot shut down cleanly; its disks are already consistent
         if not cmd:
             return None
-        shell = LocalTransport() if power.get("local") else self.source_shell()
+        shell = LocalTransport() if power.get("local") or self.p["source"]["type"] == "agent" else self.source_shell()
         return shell.run(cmd, timeout=int(power.get("timeout", 300))).strip()
 
     def source_stopped(self):
@@ -494,6 +551,8 @@ class Migration:
             raise RuntimeError(f"VM {t['vm_name']} already exists and holds older data. "
                                "Run discard-target first. The source was not touched")
         began = self.state.get("downtime_start") or time.time()
+        if self.agent_freeze and not self.step_done("synced"):
+            began = self._frozen_final(assume_stopped, began)
         if not self.step_done("stopped"):
             began = time.time()     # downtime includes the guest shutdown itself
             self.state.set("downtime_start", began)
@@ -572,6 +631,41 @@ class Migration:
             self.mark("converted")
         return {"vm": vm_id, "timings": self.state.get("timings"), "verify": self.state.get("verify"),
                 "conversion": self.state.get("conversion")}
+
+    def _frozen_final(self, assume_stopped, began):
+        """Agent mode, final: freeze the guest's filesystems, run the verified final sync on the frozen disks, prove the
+        guest stayed frozen, then power it off while still frozen. Records stopped+synced together. If this process dies
+        first, the guest thaws by itself (EOF or the in-guest watchdog) and the whole step starts again."""
+        if self.state.get("frozen_final"):
+            if self.source_stopped():          # we got as far as the power-off: the recorded final sync stands
+                self.mark("stopped")
+                self.mark("synced")
+                return self.state.get("downtime_start") or began
+            self.state.set("frozen_final", None)   # the guest ran again after the freeze ended: that sync is void
+        began = time.time()
+        self.state.set("downtime_start", began)
+        a = self.p["source"]["agent"]
+        shell = self.reader(self.p["disks"][0]).t     # one shared ssh connection for the freeze and the reads
+        try:
+            with agentlib.Freeze(shell, a["freeze_timeout"]) as fz:
+                t0 = time.time()
+                final = self._sync_all(final=True)
+                if not fz.still_frozen():
+                    raise RuntimeError("the guest thawed during the final sync (freeze_timeout too short?), "
+                                       "so the copy is not exact. Raise source.agent.freeze_timeout and run cutover again")
+                self.state.set("final_sync", final)
+                self.timing(final_sync_seconds=round(time.time() - t0, 1),
+                            final_verify=self.p["sync"].get("final_verify", "full"), final_mode="freeze")
+                self.state.set("frozen_final", time.time())
+                self.stop_source(assume_stopped)      # hard power-off while frozen (see _prism_power)
+        except Exception:
+            self.state.set("downtime_start", None)
+            raise
+        finally:
+            shell.hangup()
+        self.mark("stopped")
+        self.mark("synced")
+        return began
 
     # ---- PCI to SCSI conversion ---------------------------------------------
     def wants_conversion(self):

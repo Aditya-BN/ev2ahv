@@ -57,8 +57,27 @@ def validate(p):
         errors.append("target.firmware must be bios or uefi")
     if t["disk_bus"] not in ("scsi", "pci"):
         errors.append("target.disk_bus must be scsi or pci")
-    if s.get("type") not in ("local", "direct", "export"):
-        errors.append("source.type must be local, direct or export")
+    if s.get("type") not in ("local", "direct", "export", "agent"):
+        errors.append("source.type must be local, direct, export or agent")
+    if s.get("type") == "agent":
+        if not s.get("host"):
+            errors.append("source.host (the guest's address) is required for agent")
+        a = s.setdefault("agent", {})
+        a.setdefault("final", "freeze")
+        a.setdefault("freeze_timeout", 900)
+        if a["final"] not in ("freeze", "shutdown"):
+            errors.append("source.agent.final must be freeze or shutdown")
+        if not isinstance(a["freeze_timeout"], int) or not 10 <= a["freeze_timeout"] <= 3600:
+            errors.append("source.agent.freeze_timeout must be 10 to 3600 seconds")
+        if a["final"] == "shutdown" and not (isinstance(a.get("fallback"), dict) and a["fallback"].get("host")):
+            errors.append("source.agent.final shutdown needs source.agent.fallback (a direct source on the everRun node)")
+        if a["final"] == "shutdown" and any(not d.get("fallback_path") for d in p.get("disks") or []):
+            errors.append("source.agent.final shutdown needs disks[].fallback_path (the disk path on the node)")
+        if a["final"] == "freeze" and not ((s.get("power") or {}).get("provider") == "prism" or (s.get("power") or {}).get("stop")):
+            errors.append("source.agent.final freeze needs source.power (provider prism, or stop/status/start commands; "
+                          "stop_hard is used while the guest is frozen)")
+        if s.get("sudo"):
+            errors.append("source.sudo is not used with agent (the agent has its own sudo rule)")
     if s.get("type") == "direct" and not s.get("host"):
         errors.append("source.host is required for direct")
     if not p.get("disks"):
@@ -73,6 +92,11 @@ def validate(p):
             errors.append(f"disks[{i}].size_bytes must be a positive integer")
         if d.get("bus") not in (None, "scsi", "pci"):
             errors.append(f"disks[{i}].bus must be scsi or pci")
+    pw = s.get("power") or {}
+    if pw.get("provider") not in (None, "prism"):
+        errors.append("source.power.provider must be prism (or omit it and give status/stop/start commands)")
+    if pw.get("provider") == "prism" and not pw.get("vm"):
+        errors.append("source.power.vm is required for provider prism")
     names = [d.get("name") for d in p.get("disks") or []]
     if len(set(names)) != len(names):
         errors.append("disk names must be unique")

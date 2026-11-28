@@ -109,6 +109,43 @@ class SshTransport(Transport):
             self.installed = False
 
 
+AGENT_CMD = "ev2ahv-agent"
+
+
+class AgentTransport(SshTransport):
+    """D25: ssh to the in-guest agent's forced command. Nothing is uploaded or removed per run: the agent was installed
+    by `agent-install`. One ssh connection is shared (ControlMaster) so that new channels do not need a new login while
+    the guest's filesystems are frozen."""
+
+    def __init__(self, host, key, user="ev2ahv-agent", port=22, known_hosts=None):
+        super().__init__(host, user, key, port, False, known_hosts)
+        import hashlib, tempfile
+        tag = hashlib.sha1(f"{host}:{port}:{user}:{os.getpid()}".encode()).hexdigest()[:10]
+        self.control = os.path.join(tempfile.gettempdir(), f"ev2ahv-cm-{tag}")
+        self.installed = True
+
+    def _base(self):
+        b = super()._base()
+        return b[:-1] + ["-o", "ControlMaster=auto", "-o", f"ControlPath={self.control}", "-o", "ControlPersist=120", b[-1]]
+
+    def argv(self, command):
+        return self._base() + [command]
+
+    def helper_cmd(self, *args):
+        return " ".join(shlex.quote(a) for a in (AGENT_CMD,) + tuple(map(str, args)))
+
+    def setup(self):
+        pass
+
+    def close(self):
+        pass      # the shared connection must outlive one reader: it expires by itself (ControlPersist), or call hangup()
+
+    def hangup(self):
+        if os.path.exists(self.control):
+            b = self._base()
+            subprocess.run(b[:-1] + ["-O", "exit", b[-1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+
+
 def read_exact(stream, n):
     buf = bytearray()
     while len(buf) < n:

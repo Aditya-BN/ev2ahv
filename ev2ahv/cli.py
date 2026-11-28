@@ -147,7 +147,7 @@ def main(argv=None):
     l.add_argument("action", choices=["new", "validate"]); l.add_argument("file")
     l.set_defaults(fn=cmd_plan)
     for name in ("prep-check", "guest-prep", "seed", "resync", "cutover", "convert-to-scsi", "rollback", "discard-target",
-                 "guest-cleanup", "cleanup", "status", "test", "discard-test"):
+                 "guest-cleanup", "cleanup", "status", "test", "discard-test", "agent-install", "agent-remove"):
         s = sub.add_parser(name)
         s.add_argument("plan"); s.add_argument("--dry-run", action="store_true"); s.add_argument("-v", "--verbose", action="store_true")
         if name == "cutover":

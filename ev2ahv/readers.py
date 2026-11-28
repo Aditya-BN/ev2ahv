@@ -1,7 +1,7 @@
 """Pluggable source readers. All expose the BlockEndpoint interface: caps, size, hashes, read, close."""
 import os, shlex
 
-from .transport import BlockEndpoint, LocalTransport, SshTransport
+from .transport import AgentTransport, BlockEndpoint, LocalTransport, SshTransport
 
 
 class SourceReader(BlockEndpoint):
@@ -30,6 +30,14 @@ class DirectBlockReader(SourceReader):
     def __init__(self, host, device, user="root", key=None, port=22, sudo=False, known_hosts=None,
                  chunk=4 * 1024 ** 2, max_mbps=0):
         super().__init__(SshTransport(host, user, key, port, sudo, known_hosts), device, chunk, max_mbps)
+
+
+class AgentReader(SourceReader):
+    """D25: a block device inside the source guest, read through the in-guest agent over ssh (no hypervisor node access)."""
+    kind = "agent"
+
+    def __init__(self, host, device, key, user="ev2ahv-agent", port=22, known_hosts=None, chunk=4 * 1024 ** 2, max_mbps=0):
+        super().__init__(AgentTransport(host, key, user, port, known_hosts), device, chunk, max_mbps)
 
 
 class ExportReader(SourceReader):
@@ -61,6 +69,10 @@ def _make_reader(src, disk, chunk, default_key, known_hosts):
     if kind == "direct":
         return DirectBlockReader(src["host"], disk["path"], src.get("user", "root"), src.get("key") or default_key,
                                  src.get("port", 22), src.get("sudo", False), known_hosts, chunk, mbps)
+    if kind == "agent":
+        a = src.get("agent") or {}
+        return AgentReader(src["host"], disk["path"], a.get("key") or src.get("key") or default_key,
+                           src.get("user", "ev2ahv-agent"), src.get("port", 22), known_hosts, chunk, mbps)
     if kind == "export":
         t = None
         if src.get("host"):
