@@ -93,6 +93,15 @@ Take an item by posting its ID on the shared board (see [AGENTS.md](../AGENTS.md
   qcow2 stays the default. Same fake source (6 GiB/3 GiB written + 2 GiB/1 GiB) on `ev2ahv-writer-root`: space check
   8 GiB vs 14 GiB, peak use +4.00 vs +7.00 GiB, image upload 224.2 vs 246.4 s, downtime 276.2 vs 299.4 s. raw sends the
   full virtual size, so qcow2 can still win on very sparse disks or slow links. 2 new tests.
+- 2026-11-28: Migration report and notifications (branch adit/report). `GET /api/v2/plans/{id}/report?format=html|pdf|csv[&vm=]`,
+  "Download report" on Plan details and on completed VMs. PDF: no dependency-free renderer on the appliance, so
+  `pdf` serves the print-ready HTML with a "Print / Save as PDF" button. Timeline is derived from the audit events;
+  the cutover result now also keeps final_verify mode, verified rounds and bytes sent in the final sync (only for cutovers
+  run from this version on), and plans keep `started_by`. Redaction reuses the support bundle's. Settings -> Notifications:
+  SMTP and/or webhook, encrypted secrets, Send test, retries 5 s/30 s/120 s on a background thread. 12 unit tests
+  (fake SMTP and HTTP servers). Verified in mock mode and a screenshot only; NOT tested against a real mail server,
+  a live-mode cutover or a real webhook receiver. Open: no per-event recipient, no digest, no Teams/Slack formatting; a
+  plan that was scheduled (not started by a user) has no started_by (the report falls back to the event log).
 - 2026-11-27: D8d. Test migration works in live mode and the CLI (`ev2ahv test` / `discard-test`): the staging disks
   (hot-add) are flushed and offlined on the writer and cloned into `<target>-test` with new MACs on the plan's test
   subnet, then powered on; the source keeps running. Discard deletes only that VM; the next resync brings the staging
