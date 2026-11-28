@@ -5,7 +5,7 @@ export type PlanStatus = 'Not Started' | 'In Progress' | 'Paused' | 'Completed' 
 export type VmStatus =
   | 'Queued' | 'Preparing' | 'Seeding' | 'Ready to Cutover' | 'Scheduled for Cutover' | 'Cutover in Progress'
   | 'Testing' | 'Tested' | 'Rolling Back' | 'Completed' | 'Failed' | 'Paused' | 'Cancelled';
-export type PlanAction = 'start' | 'pause' | 'resume' | 'cutover' | 'test' | 'cancel' | 'retry' | 'discard' | 'complete' | 'rollback' | 'resync';
+export type PlanAction = 'start' | 'pause' | 'resume' | 'cutover' | 'test' | 'cancel' | 'retry' | 'discard' | 'complete' | 'rollback' | 'resync' | 'unschedule';
 export type CheckStatus = 'PASS' | 'WARN' | 'FAIL';
 
 export interface AppInfo { name: string; version: string; build: string; mode: 'mock' | 'live'; user: string | null; role?: 'admin' | 'viewer' | null; must_change?: boolean; appliance?: boolean }
@@ -38,8 +38,10 @@ export interface VmSettings {
   target_name?: string | null; vcpus?: number | null; memory_mib?: number | null; disk_bus: 'scsi' | 'pci';
   convert_to_scsi: boolean; firmware?: 'bios' | 'uefi' | null; timezone?: string | null; guest_address?: string | null;
   cbt?: 'off' | 'auto'; final_verify?: 'full' | 'sample' | 'none';
+  rollback_source?: 'start' | 'leave_off'; post_cutover_cleanup?: boolean;
 }
-export interface Schedule { seed_at?: number | null; timezone: string; resync_minutes: number }
+export interface CutoverWindow { start: string; end: string }
+export interface Schedule { seed_at?: number | null; timezone: string; resync_minutes: number; cutover_window?: CutoverWindow | null }
 export interface VmCounts { total: number; in_progress: number; ready_to_cutover: number; failed: number; paused: number; completed: number }
 export interface Check { name: string; status: CheckStatus; detail: string }
 export interface PlanVm {
@@ -47,6 +49,7 @@ export interface PlanVm {
   total_bytes: number; eta_seconds?: number | null; last_sync_at?: number | null; target_vm_id?: string | null;
   target_vm_url?: string | null; test_vm_id?: string | null; checks: Check[]; error?: string | null; actions: PlanAction[];
   phase?: string | null; stage?: string | null; sync_progress?: number | null; cutover_result?: CutoverResult | null;
+  cutover_at?: number | null; cutover_postponed_from?: number | null; cleanup_error?: string | null;
 }
 export interface CutoverResult {
   completed_at?: number | null; target_vm_id?: string | null; downtime_seconds?: number | null; final_sync_seconds?: number | null;
@@ -64,6 +67,10 @@ export interface PlanIn {
   name: string; source_id?: string | null; target_id?: string | null; cluster?: string | null; container?: string | null;
   project?: string | null; vm_ids: string[]; network_map: NetworkMap[]; test_network: boolean; prep: Prep;
   vm_settings: Record<string, VmSettings>; schedule: Schedule; start: boolean;
+}
+export interface CutoverSettingsIn {
+  vm_ids: string[]; cutover_at?: number | null; schedule?: boolean; force?: boolean; final_verify?: 'full' | 'sample' | 'none';
+  rollback_source?: 'start' | 'leave_off'; post_cutover_cleanup?: boolean; edit_window?: boolean; cutover_window?: CutoverWindow | null;
 }
 export interface ActionIn { action: PlanAction; vm_ids: string[]; force: boolean }
 export interface EventRow { time: number; severity: 'info' | 'warning' | 'error'; plan?: string | null; vm?: string | null; message: string }
@@ -167,6 +174,7 @@ export const api = {
   deletePlan: (id: string, cleanup = false) => req<{ cleanup_started?: string[] }>('DELETE', `/plans/${id}${cleanup ? '?cleanup=true' : ''}`),
   startPlan: (id: string) => req<Plan>('POST', `/plans/${id}/start`),
   planAction: (id: string, b: ActionIn) => req<Plan>('POST', `/plans/${id}/action`, b),
+  cutoverSettings: (id: string, b: CutoverSettingsIn) => req<Plan>('PUT', `/plans/${id}/cutover-settings`, b),
   precheck: (id: string) => req<Plan>('POST', `/plans/${id}/precheck`),
   prepScriptUrl: (id: string | undefined, os: 'windows' | 'linux') => `${BASE}${id ? `/plans/${id}` : ''}/prep-script?os_type=${os}`,
   vmLog: async (planId: string, vmId: string) => {

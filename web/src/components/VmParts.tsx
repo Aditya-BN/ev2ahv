@@ -3,10 +3,10 @@ import { api, ApiError, PlanAction, PlanVm, VmStatus } from '../api';
 import { Modal, Popover, useDialogs } from './ui';
 import { vmTone, worstCheck } from '../util';
 
-export const ACTION_ORDER: PlanAction[] = ['retry', 'discard', 'cutover', 'resync', 'test', 'cancel', 'resume', 'pause', 'complete', 'rollback'];
+export const ACTION_ORDER: PlanAction[] = ['retry', 'discard', 'cutover', 'resync', 'test', 'cancel', 'resume', 'pause', 'complete', 'rollback', 'unschedule'];
 export const ACTION_LABEL: Record<string, string> = {
   start: 'Start', retry: 'Retry', discard: 'Discard', cutover: 'Cutover', test: 'Test', cancel: 'Cancel', resume: 'Resume',
-  pause: 'Pause', complete: 'Complete', rollback: 'Rollback', resync: 'Resync now',
+  pause: 'Pause', complete: 'Complete', rollback: 'Rollback', resync: 'Resync now', unschedule: 'Cancel schedule',
 };
 
 export function VmStatusBadge({ s }: { s: VmStatus }) {
@@ -80,7 +80,7 @@ export function useVmActions(onDone: () => void) {
 
   const run = (planId: string, action: PlanAction, vms: Target[], testSubnet?: string | null) => {
     const pp: Pending = { planId, action, vms, testSubnet };
-    if (['pause', 'resume', 'retry', 'complete', 'resync'].includes(action)) exec(pp); else setP(pp);
+    if (['pause', 'resume', 'retry', 'complete', 'resync', 'unschedule'].includes(action)) exec(pp); else setP(pp);
   };
 
   let dialog: ReactNode = null;

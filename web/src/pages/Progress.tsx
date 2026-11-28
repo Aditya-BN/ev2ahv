@@ -3,8 +3,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, Plan, PlanVm } from '../api';
 import { SplitButton, Modal, Pager, Spinner, usePager } from '../components/ui';
 import { ACTION_LABEL, ACTION_ORDER, ChecksBadge, PhaseInfo, ProgressBar, useVmActions, VmLogDialog, VmStatusBadge } from '../components/VmParts';
-import { fmtBytes, fmtDate, fmtDuration, fmtMem, useLive, vmTone } from '../util';
+import { fmtBytes, fmtDate, fmtDuration, fmtMem, tzLabel, useLive, vmTone } from '../util';
 import { StatusText } from './Dashboard';
+import { CutoverDialog, SCHEDULABLE } from '../components/CutoverDialog';
 
 const FILTERS: { key: string; label: string; match: (v: PlanVm) => boolean }[] = [
   { key: 'in-progress', label: 'In Progress', match: (v) => ['Queued', 'Preparing', 'Seeding', 'Cutover in Progress', 'Testing', 'Rolling Back'].includes(v.status) },
@@ -47,6 +48,7 @@ export default function Progress() {
   const [fil, setFil] = useState<Set<string>>(new Set());
   const [cfg, setCfg] = useState<PlanVm | null>(null);
   const [logVm, setLogVm] = useState<PlanVm | null>(null);
+  const [cut, setCut] = useState<PlanVm[] | null>(null);
   const acts = useVmActions(() => { reload(); });
 
   const vms = useMemo(() => (plan?.vms || []).filter((v) => v.name.toLowerCase().includes(q.toLowerCase()) &&
@@ -82,6 +84,7 @@ export default function Progress() {
                 <button key={a} className={'btn' + (a === 'cutover' ? ' primary-outline' : '')} id={`act-${a}`}
                   disabled={!selVms.some((v) => v.actions.includes(a))} onClick={() => runFor(a, selVms)}>{ACTION_LABEL[a]}</button>
               ))}
+              <button className="btn" id="act-schedule" disabled={!selVms.some((v) => SCHEDULABLE.includes(v.status))} onClick={() => setCut(selVms)}>Schedule cutover</button>
             </div>
             <div className="filter-bar" role="group" aria-label="Filter VMs">
               <div className="search"><span>&#128269;</span><input value={q} placeholder="e.g. VM Apache" aria-label="Search VMs" onChange={(e) => setQ(e.target.value)} /></div>
@@ -99,8 +102,9 @@ export default function Progress() {
                     <tr key={v.id} data-testid="vm-row">
                       <td className="chk"><input type="checkbox" checked={sel.has(v.id)} aria-label={`Select ${v.name}`}
                         onChange={(e) => { const n = new Set(sel); e.target.checked ? n.add(v.id) : n.delete(v.id); setSel(n); }} /></td>
-                      <td><div>{v.name}</div><button className="linkbtn small" onClick={() => setCfg(v)}>VM Configurations</button>{' '}<button className="linkbtn small" onClick={() => setLogVm(v)}>View Log</button></td>
-                      <td><VmStatusBadge s={v.status} /><PhaseInfo vm={v} /></td>
+                      <td><div>{v.name}</div><button className="linkbtn small" onClick={() => setCfg(v)}>VM Configurations</button>{' '}<button className="linkbtn small" onClick={() => setLogVm(v)}>View Log</button>{' '}<button className="linkbtn small" onClick={() => setCut([v])}>Cutover settings</button></td>
+                      <td><VmStatusBadge s={v.status} /><PhaseInfo vm={v} />
+                        {v.status === 'Scheduled for Cutover' && v.cutover_at && <div className="phase" data-testid="cutover-at">at {fmtDate(v.cutover_at)} {tzLabel(plan.schedule.timezone)}{v.cutover_postponed_from ? ' (postponed by the cutover window)' : ''}</div>}</td>
                       <td className="prog-cell"><ProgressBar pct={v.seed_percent} tone={vmTone(v.status)} /></td>
                       <td>{fmtBytes(v.data_transferred_bytes)} <span className="muted">/ {fmtBytes(v.total_bytes)}</span></td>
                       <td>{v.status === 'Seeding' ? fmtDuration(v.eta_seconds) : '-'}</td>
@@ -112,6 +116,7 @@ export default function Progress() {
                           <div className="muted">Downtime {fmtDuration(v.cutover_result.downtime_seconds)}, final sync {fmtDuration(v.cutover_result.final_sync_seconds)}</div>
                         )}
                         {v.test_vm_id && v.status === 'Tested' && <div className="muted">Test VM: {v.test_vm_id}</div>}
+                        {v.cleanup_error && <div className="vm-error" title={v.cleanup_error}>Guest cleanup failed: {v.cleanup_error}</div>}
                         {v.error && <div className="vm-error" title={v.error}>{v.error}</div>}
                         {!v.target_vm_url && !v.error && !(v.test_vm_id && v.status === 'Tested') && '-'}
                       </td>
@@ -131,6 +136,7 @@ export default function Progress() {
       )}
       {cfg && plan && <VmConfigDialog plan={plan} vm={cfg} onClose={() => setCfg(null)} />}
       {logVm && <VmLogDialog planId={id} vm={logVm} onClose={() => setLogVm(null)} />}
+      {cut && plan && <CutoverDialog plan={plan} vms={cut} onClose={() => setCut(null)} onDone={reload} />}
       {acts.dialog}
     </div>
   );
