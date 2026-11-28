@@ -1,3 +1,5 @@
+> **Warning (shown in the UI, confirmation required): Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed.**  The console asks you to confirm before it turns on, and an event is logged. Not available with the least-privilege everRun account.
+
 # Changed-block tracking (D5)
 
 Status 2026-11-27: works on real everRun, on the HA guest (`ev2ahv-src-win22`, "On everRun" below) and on the FT guest

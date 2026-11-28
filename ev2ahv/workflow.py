@@ -90,7 +90,7 @@ class Migration:
     # ---- snapshot-export source (preview, docs/snapshot-export.md) ------------
     @property
     def snap_mode(self):
-        return self.p["source"].get("type") == "snapshot_export"
+        return (self.p.get("source") or {}).get("type") == "snapshot_export"
 
     def _snap(self):
         if getattr(self, "_snapper", None) is None:

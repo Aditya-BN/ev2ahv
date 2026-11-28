@@ -553,6 +553,115 @@
                 }
             }
         },
+        "/api/v2/least-privilege": {
+            "get": {
+                "summary": "Least Privilege",
+                "description": "The exact sudoers allowlist and one-time node setup for a non-root everRun account (Environment details).",
+                "operationId": "least_privilege_api_v2_least_privilege_get",
+                "parameters": [
+                    {
+                        "name": "ssh_user",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "default": "ev2ahv",
+                            "title": "Ssh User"
+                        }
+                    },
+                    {
+                        "name": "storage_path",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "default": "/mnt/everrun",
+                            "title": "Storage Path"
+                        }
+                    },
+                    {
+                        "name": "ev2ahv_session",
+                        "in": "cookie",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Ev2Ahv Session"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful Response",
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v2/least-privilege/helper": {
+            "get": {
+                "summary": "Least Privilege Helper",
+                "operationId": "least_privilege_helper_api_v2_least_privilege_helper_get",
+                "parameters": [
+                    {
+                        "name": "ev2ahv_session",
+                        "in": "cookie",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Ev2Ahv Session"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful Response",
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v2/providers/{pid}": {
             "get": {
                 "summary": "Get Provider",
@@ -3182,6 +3291,16 @@
                         "type": "array",
                         "title": "Node Addresses"
                     },
+                    "ssh_user": {
+                        "type": "string",
+                        "title": "Ssh User",
+                        "default": "root"
+                    },
+                    "storage_path": {
+                        "type": "string",
+                        "title": "Storage Path",
+                        "default": "/mnt/everrun"
+                    },
                     "clusters": {
                         "items": {
                             "$ref": "#/components/schemas/Named"
@@ -3278,6 +3397,18 @@
                         "type": "array",
                         "title": "Node Addresses",
                         "description": "everRun node IPs for read-only disk access"
+                    },
+                    "ssh_user": {
+                        "type": "string",
+                        "title": "Ssh User",
+                        "description": "everRun host account for SSH. Anything but root is used with sudo -n and an exact command allowlist (docs/least-privilege.md)",
+                        "default": "root"
+                    },
+                    "storage_path": {
+                        "type": "string",
+                        "title": "Storage Path",
+                        "description": "everRun volume path on the nodes; the sudoers allowlist is limited to it",
+                        "default": "/mnt/everrun"
                     }
                 },
                 "type": "object",
@@ -3529,8 +3660,24 @@
                             "auto"
                         ],
                         "title": "Cbt",
-                        "description": "changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md)",
+                        "description": "changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md). Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed.",
                         "default": "off"
+                    },
+                    "cbt_confirmed": {
+                        "type": "boolean",
+                        "title": "Cbt Confirmed",
+                        "description": "must be true to switch cbt to auto: the operator has read the Stratus warning",
+                        "default": false
+                    },
+                    "source_mode": {
+                        "type": "string",
+                        "enum": [
+                            "direct",
+                            "snapshot_export"
+                        ],
+                        "title": "Source Mode",
+                        "description": "snapshot_export is a preview behind the appliance setting feature_snapshot_export (docs/snapshot-export.md)",
+                        "default": "direct"
                     },
                     "final_verify": {
                         "type": "string",
@@ -3563,6 +3710,18 @@
                             }
                         ],
                         "title": "Cbt"
+                    },
+                    "cbt_confirmed": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Cbt Confirmed",
+                        "description": "required (true) together with cbt=auto. Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed."
                     },
                     "final_verify": {
                         "anyOf": [

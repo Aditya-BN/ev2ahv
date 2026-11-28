@@ -15,11 +15,13 @@ export interface Named { id: string; name: string }
 export interface ProviderIn {
   name: string; type: ProviderType; address: string; username: string;
   password?: string | null; api_key?: string | null; node_addresses: string[];
+  ssh_user?: string; storage_path?: string;
 }
 export interface Provider {
   id: string; name: string; type: ProviderType; role: 'source' | 'target'; address: string; username: string;
   auth: 'password' | 'api_key'; status: 'Connected' | 'Refreshing' | 'Error'; error?: string | null;
   vm_count: number; last_refreshed?: number | null; version?: string | null; node_addresses: string[];
+  ssh_user?: string; storage_path?: string;
   clusters: Named[]; containers: Named[]; subnets: Subnet[]; projects?: Named[];
 }
 export interface Nic { network: string; mac: string; ip?: string | null }
@@ -37,7 +39,7 @@ export interface Prep {
 export interface VmSettings {
   target_name?: string | null; vcpus?: number | null; memory_mib?: number | null; disk_bus: 'scsi' | 'pci';
   convert_to_scsi: boolean; firmware?: 'bios' | 'uefi' | null; timezone?: string | null; guest_address?: string | null;
-  cbt?: 'off' | 'auto'; final_verify?: 'full' | 'sample' | 'none';
+  cbt?: 'off' | 'auto'; cbt_confirmed?: boolean; source_mode?: 'direct' | 'snapshot_export'; final_verify?: 'full' | 'sample' | 'none';
 }
 export interface Schedule { seed_at?: number | null; timezone: string; resync_minutes: number }
 export interface VmCounts { total: number; in_progress: number; ready_to_cutover: number; failed: number; paused: number; completed: number }
@@ -69,7 +71,7 @@ export interface ActionIn { action: PlanAction; vm_ids: string[]; force: boolean
 export interface EventRow { time: number; severity: 'info' | 'warning' | 'error'; plan?: string | null; vm?: string | null; message: string }
 export interface BandwidthPolicy { id: string; name: string; source_id: string; source_name: string; frequency: string; limit_mbps: number }
 export interface Writer { vm?: string | null; host?: string | null; user?: string | null }
-export interface Settings { id?: string; resync_minutes: number; bandwidth_policies: BandwidthPolicy[]; timezone: string; writer?: Writer | null; source_name_prefix?: string; ldap?: LdapSettings }
+export interface Settings { id?: string; resync_minutes: number; bandwidth_policies: BandwidthPolicy[]; timezone: string; writer?: Writer | null; source_name_prefix?: string; feature_snapshot_export?: boolean; ldap?: LdapSettings }
 export interface LdapSettings {
   enabled: boolean; url?: string; bind_dn?: string; bind_password?: string; user_base?: string; user_filter?: string;
   admin_group?: string; viewer_group?: string; start_tls?: boolean; verify_tls?: boolean; ca_file?: string; allow_plain?: boolean;
@@ -157,6 +159,7 @@ export const api = {
   editProvider: (id: string, b: ProviderIn) => req<Provider>('PUT', `/providers/${id}`, b),
   deleteProvider: (id: string) => req<unknown>('DELETE', `/providers/${id}`),
   refreshProvider: (id: string) => req<Provider>('POST', `/providers/${id}/refresh`),
+  leastPrivilege: (user: string, storagePath: string) => req<{ sudoers: string; commands: string; helper_sha256: string }>('GET', `/least-privilege?ssh_user=${encodeURIComponent(user)}&storage_path=${encodeURIComponent(storagePath)}`),
   workloads: (id: string) => req<ListResult<Workload>>('GET', `/providers/${id}/workloads`),
 
   plans: (status?: string) => req<ListResult<Plan>>('GET', '/plans' + (status ? `?status=${encodeURIComponent(status)}` : '')),

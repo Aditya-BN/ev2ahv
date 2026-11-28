@@ -14,6 +14,7 @@ sys.path.insert(0, ROOT)
 from ev2ahv import __version__, web as oldweb  # noqa: E402  (login file + hashing shared with the CLI console)
 
 from . import models as m  # noqa: E402
+from ev2ahv import leastpriv, transport  # noqa: E402
 from .store import Store  # noqa: E402
 from .users import UserError, Users, ldap_login, ldap_settings_ok, public as users_public, write_allowed  # noqa: E402
 
@@ -229,7 +230,8 @@ def _new_provider(pid, body, version):
     role = "target" if body.type == "aos" else "source"
     doc = {"id": pid, "name": body.name, "type": body.type, "role": role, "address": body.address,
            "username": body.username, "auth": "api_key" if body.api_key else "password", "status": "Connected",
-           "version": version, "node_addresses": body.node_addresses, "last_refreshed": time.time(),
+           "version": version, "node_addresses": body.node_addresses, "ssh_user": body.ssh_user or "root",
+           "storage_path": body.storage_path, "last_refreshed": time.time(),
            "clusters": [], "containers": [], "subnets": [], "vm_count": 0, "workloads": []}
     if MODE == "mock":
         from . import mock
@@ -258,6 +260,20 @@ def _provider(pid):
     return p
 
 
+@app.get("/api/v2/least-privilege")
+def least_privilege(ssh_user: str = "ev2ahv", storage_path: str = "/mnt/everrun", who=Depends(user)):
+    """The exact sudoers allowlist and one-time node setup for a non-root everRun account (Environment details)."""
+    try:
+        return leastpriv.setup_doc(ssh_user, storage_path)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.get("/api/v2/least-privilege/helper")
+def least_privilege_helper(who=Depends(user)):
+    return FileResponse(transport.HELPER_PATH, media_type="text/x-python", filename="ev2ahv_helper.py")
+
+
 @app.get("/api/v2/providers/{pid}", response_model=m.Provider)
 def get_provider(pid: str, who=Depends(user)):
     return _provider_out(_provider(pid))
@@ -268,7 +284,8 @@ def edit_provider(pid: str, body: m.ProviderIn, who=Depends(user)):
     p = _provider(pid)
     if body.password or body.api_key:
         _probe(body)
-    p.update(name=body.name, address=body.address, username=body.username, node_addresses=body.node_addresses)
+    p.update(name=body.name, address=body.address, username=body.username, node_addresses=body.node_addresses,
+             ssh_user=body.ssh_user or "root", storage_path=body.storage_path)
     if body.api_key:
         p["auth"] = "api_key"
     elif body.password:
@@ -413,6 +430,26 @@ def plan_vms(status: Optional[str] = None, who=Depends(user)):
     return {"entities": out, "total": len(out)}
 
 
+def cbt_gate(vs, was_on=False):
+    """cbt=auto needs the operator's explicit confirmation of the Stratus warning (D27). Returns True if newly enabled."""
+    if vs.get("cbt") != "auto":
+        return False
+    if not was_on and not vs.get("cbt_confirmed"):
+        raise HTTPException(422, "Changed-block tracking needs confirmation (cbt_confirmed: true). " + m.CBT_WARNING)
+    return not was_on
+
+
+def _check_vm_settings(body, old=None, who="", plan_name=""):
+    old_vs = (old or {}).get("vm_settings") or {}
+    for vid, vs in body.vm_settings.items():
+        d = vs.model_dump()
+        if cbt_gate(d, (old_vs.get(vid) or {}).get("cbt") == "auto"):
+            store.event("warning", f"{who} enabled changed-block tracking (QEMU monitor commands on everRun nodes) "
+                        f"for {vid} in plan {plan_name}: " + m.CBT_WARNING, plan=plan_name)
+        if d.get("source_mode") == "snapshot_export" and not current_settings().get("feature_snapshot_export"):
+            raise HTTPException(422, "Snapshot export is a preview feature that is off. Turn on feature_snapshot_export in Appliance Settings first")
+
+
 def _build(body: m.PlanIn, pid, who, created=None):
     src = store.get("provider", body.source_id) if body.source_id else None
     tgt = store.get("provider", body.target_id) if body.target_id else None
@@ -465,6 +502,7 @@ def create_plan(body: m.PlanIn, who=Depends(user)):
     if any(p["name"] == body.name for p in store.all("plan")):
         raise HTTPException(409, f"A plan named {body.name} already exists")
     pid = store.new_id()
+    _check_vm_settings(body, None, who, body.name)
     doc = _build(body, pid, who)
     _plan_secrets(pid, body)
     store.put("plan", doc)
@@ -492,6 +530,7 @@ def edit_plan(pid: str, body: m.PlanIn, who=Depends(user)):
         keep = {v["id"]: v for v in old["vms"]}
         if set(body.vm_ids) != set(keep):
             raise HTTPException(409, "VMs cannot be changed after the plan has started")
+    _check_vm_settings(body, old, who, body.name)
     doc = _build(body, pid, who, created=old["created_at"])
     doc["created_by"] = old["created_by"]
     if old.get("started_at"):
@@ -514,10 +553,17 @@ def patch_vm_settings(pid: str, vid: str, body: m.VmSettingsPatch, who=Depends(u
         raise HTTPException(404, "VM not in this plan")
     vs = doc.setdefault("vm_settings", {}).setdefault(vid, m.VmSettings().model_dump())
     changed = []
+    if body.cbt == "auto" and cbt_gate({"cbt": "auto", "cbt_confirmed": bool(body.cbt_confirmed)}, vs.get("cbt") == "auto"):
+        store.event("warning", f"{who} enabled changed-block tracking (QEMU monitor commands on everRun nodes) for "
+                    f"{v['name']}: " + m.CBT_WARNING, plan=doc["name"])
+    if body.cbt == "off":
+        vs["cbt_confirmed"] = False
     for key, label in (("cbt", "changed-block tracking"), ("final_verify", "final verify")):
         val = getattr(body, key)
         if val is not None:
             vs[key] = val
+            if key == "cbt" and val == "auto":
+                vs["cbt_confirmed"] = True
             changed.append(f"{label} to {val}")
     if not changed:
         raise HTTPException(422, "Nothing to change: send cbt and/or final_verify")
@@ -703,6 +749,7 @@ def events(limit: int = 500, who=Depends(user)):
 
 DEFAULT_SETTINGS = {"id": "settings", "resync_minutes": 60, "bandwidth_policies": [], "timezone": "Asia/Jakarta",
                     "source_name_prefix": "ev2ahv-",   # name guard; "" allows any VM (live.name_allowed)
+                    "feature_snapshot_export": False,   # D27 preview source mode, off by default
                     "writer": {"local": True} if os.environ.get("EV2AHV_APPLIANCE") == "1" else
                     {"vm": "ev2ahv-writer", "host": "10.12.136.211", "user": "nutanix"}}
 
@@ -720,6 +767,11 @@ def get_settings(who=Depends(user)):
 @app.put("/api/v2/settings")
 def put_settings(body: dict, who=Depends(user)):
     doc = dict(get_settings(who))
+    if "feature_snapshot_export" in body:
+        new = bool(body["feature_snapshot_export"])
+        if new != bool(doc.get("feature_snapshot_export")):
+            store.event("warning", f"{who} turned the snapshot-export source mode (preview) " + ("on" if new else "off"))
+        doc["feature_snapshot_export"] = new
     for k in ("resync_minutes", "bandwidth_policies", "timezone", "writer"):
         if k in body:
             doc[k] = body[k]

@@ -14,6 +14,8 @@ export function EnvDialog({ existing, onClose, onDone }: { existing?: Provider; 
   const [auth, setAuth] = useState<'password' | 'api_key'>(existing?.auth || 'password');
   const [secret, setSecret] = useState('');
   const [nodes, setNodes] = useState((existing?.node_addresses || []).join(', '));
+  const [sshUser, setSshUser] = useState(existing?.ssh_user || 'root');
+  const [storage, setStorage] = useState(existing?.storage_path || '/mnt/everrun');
   const [busy, setBusy] = useState(false);
   const everrun = type === 'everrun';
   const files = type === 'plans';
@@ -25,6 +27,7 @@ export function EnvDialog({ existing, onClose, onDone }: { existing?: Provider; 
     password: files ? null : auth === 'password' || everrun ? secret || null : null,
     api_key: !everrun && !files && auth === 'api_key' ? secret || null : null,
     node_addresses: everrun ? nodeList : [],
+    ssh_user: everrun ? sshUser.trim() || 'root' : undefined, storage_path: everrun ? storage.trim() || '/mnt/everrun' : undefined,
   });
   const submit = async () => {
     setBusy(true);
@@ -68,9 +71,39 @@ export function EnvDialog({ existing, onClose, onDone }: { existing?: Provider; 
             <Field label="Node addresses" hint="everRun node IPs used for read-only disk access. Separate with commas or spaces.">
               <input value={nodes} placeholder="e.g. 10.0.0.11, 10.0.0.12" onChange={(e) => setNodes(e.target.value)} /></Field>
           )}
+          {everrun && (
+            <>
+              <Field label="Node SSH user" hint="root (default), or a normal account set up with the Least-privilege setup: sudo -n with an exact read-only command list. Open Environment details after saving to get the sudoers snippet.">
+                <input value={sshUser} onChange={(e) => setSshUser(e.target.value)} /></Field>
+              {sshUser.trim() && sshUser.trim() !== 'root' && (
+                <Field label="everRun volume path on the nodes" hint="The account may read files below this path only.">
+                  <input value={storage} onChange={(e) => setStorage(e.target.value)} /></Field>)}
+            </>
+          )}
         </>
       )}
     </Modal>
+  );
+}
+
+function LeastPrivilege({ env }: { env: Provider }) {
+  const { showError } = useDialogs();
+  const [user, setUser] = useState(env.ssh_user && env.ssh_user !== 'root' ? env.ssh_user : 'ev2ahv');
+  const [doc, setDoc] = useState<{ sudoers: string; commands: string; helper_sha256: string } | null>(null);
+  const load = async () => { try { setDoc(await api.leastPrivilege(user, env.storage_path || '/mnt/everrun')); } catch (e) { showError(e, 'Least-privilege setup'); } };
+  return (
+    <>
+      <h4 className="section">Least-privilege setup</h4>
+      <p>Use a normal account on the everRun nodes instead of root. It can run only read-only <code>virsh -r</code> commands and this tool's read-only helper on files under {env.storage_path || '/mnt/everrun'} through <code>sudo -n</code>. Nothing is written on the node. Run the commands below once as root on each node, then set this environment's SSH user and add the appliance public key (Health page) to that account.</p>
+      <Field label="Account name"><input value={user} onChange={(e) => { setUser(e.target.value); setDoc(null); }} /></Field>
+      <button className="btn" onClick={load}>Generate</button>{' '}
+      <a className="btn" href="/api/v2/least-privilege/helper">Download ev2ahv_helper.py</a>
+      {doc && (<>
+        <p>Copy <code>ev2ahv_helper.py</code> to the node first (sha256 {doc.helper_sha256}), then run:</p>
+        <pre className="code">{doc.commands}</pre>
+        <p>The sudoers file this installs:</p>
+        <pre className="code">{doc.sudoers}</pre></>)}
+    </>
   );
 }
 
@@ -86,12 +119,13 @@ export function EnvView({ env, onClose }: { env: Provider; onClose: () => void }
         <dt>Status</dt><dd>{env.status}{env.error ? ` (${env.error})` : ''}</dd>
         <dt>Version</dt><dd>{env.version || '-'}</dd>
         <dt>Last refreshed</dt><dd>{fmtDate(env.last_refreshed)}</dd>
-        {env.role === 'source' && <><dt>Node addresses</dt><dd>{env.node_addresses.join(', ') || '-'}</dd></>}
+        {env.role === 'source' && <><dt>Node addresses</dt><dd>{env.node_addresses.join(', ') || '-'}</dd><dt>Node SSH user</dt><dd>{env.ssh_user || 'root'}{env.ssh_user && env.ssh_user !== 'root' ? ' (sudo -n, exact read-only allowlist)' : ''}</dd></>}
         {env.role === 'target' && <>
           <dt>Clusters</dt><dd>{env.clusters.map((c) => c.name).join(', ') || '-'}</dd>
           <dt>Containers</dt><dd>{env.containers.map((c) => c.name).join(', ') || '-'}</dd>
           <dt>Subnets</dt><dd>{env.subnets.map((c) => c.name).join(', ') || '-'}</dd></>}
       </dl>
+      {env.type === 'everrun' && <LeastPrivilege env={env} />}
       {env.role === 'source' && (
         <>
           <h4 className="section">VMs ({env.vm_count})</h4>

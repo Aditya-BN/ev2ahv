@@ -450,3 +450,4 @@ dl.kv dt { color: var(--md-on-surface-variant); font-weight: 500; } dl.kv dd { m
 .main-col { }
 .rail-item.density select { margin-left: auto; border: 0; background: none; padding: 2px 4px; color: inherit; font: inherit; border-radius: var(--sh-sm); }
 @media (max-width: 960px) { .rail-item.density select { display: none; } }
+pre.code { background: var(--md-surface-container, #eee); padding: 8px 12px; border-radius: 8px; overflow: auto; font-size: 12px; max-height: 240px; user-select: all; }

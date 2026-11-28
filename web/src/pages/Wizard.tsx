@@ -388,7 +388,10 @@ function Step4({ ws, set, hasWin, hasLin, editing, planId, selected }: SP & { ha
   );
 }
 
+export const CBT_WARNING = 'Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed.';
+
 function Step5({ ws, set, selected, setting }: SP & { selected: Workload[]; setting: (w: Workload) => VmSettings }) {
+  const { confirm } = useDialogs();
   const tzs = useMemo(timezones, []);
   const up = (w: Workload, x: Partial<VmSettings>) => set({ vmSet: { ...ws.vmSet, [w.id]: { ...setting(w), ...x } } });
   return (
@@ -410,7 +413,12 @@ function Step5({ ws, set, selected, setting }: SP & { selected: Workload[]; sett
             <td><select aria-label="Timezone" value={s.timezone || ''} onChange={(e) => up(w, { timezone: e.target.value || null })}>
               <option value="">Same as source</option>{tzs.map((z) => <option key={z}>{z}</option>)}</select></td>
             <td><input aria-label="Guest IP" value={s.guest_address || ''} placeholder="e.g. 10.0.0.20" onChange={(e) => up(w, { guest_address: e.target.value || null })} /></td>
-            <td><label className="cb small"><input type="checkbox" aria-label={`Changed-block tracking ${w.name}`} checked={s.cbt === 'auto'} onChange={(e) => up(w, { cbt: e.target.checked ? 'auto' : 'off' })} /> Experimental: faster resyncs (docs/cbt.md)</label></td>
+            <td><label className="cb small"><input type="checkbox" aria-label={`Changed-block tracking ${w.name}`} checked={s.cbt === 'auto'} onChange={async (e) => {
+              if (!e.target.checked) return up(w, { cbt: 'off', cbt_confirmed: false });
+              const ok = await confirm({ title: 'Enable changed-block tracking?', ok: 'I understand, enable it', danger: true,
+                body: <><p><b>{CBT_WARNING}</b></p><p>It adds and removes QEMU dirty bitmaps and starts an NBD export on the everRun node that runs the VM. Stratus has not endorsed this. See docs/cbt.md.</p></> });
+              if (ok) up(w, { cbt: 'auto', cbt_confirmed: true });
+            }} /> Experimental: faster resyncs. <span className="warn-text">{CBT_WARNING}</span></label></td>
             <td><select aria-label={`Final verify ${w.name}`} value={s.final_verify || 'full'} onChange={(e) => up(w, { final_verify: e.target.value as 'full' | 'sample' | 'none' })}>
               <option value="full">Full (safest)</option><option value="sample">Sample (faster)</option><option value="none">None (fastest)</option></select></td>
           </tr>); })}</tbody></table></div>

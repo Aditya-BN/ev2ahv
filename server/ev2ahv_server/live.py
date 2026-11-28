@@ -15,7 +15,7 @@ import glob, json, logging, os, re, shlex, subprocess, sys, threading, time
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ev2ahv import credentials, everrun, everrun_api, plan as planlib  # noqa: E402
+from ev2ahv import credentials, everrun, everrun_api, leastpriv, plan as planlib  # noqa: E402
 from ev2ahv.prism import Prism  # noqa: E402
 
 DATA = os.path.expanduser("~/.local/share/ev2ahv/ui")
@@ -46,9 +46,12 @@ class LiveError(Exception):
     pass
 
 
-def _ssh(node, cmd):
-    t = everrun.SshTransport(node, "root", os.path.join(everrun.CONFIG, "id_ed25519"),
-                             known_hosts=os.path.join(everrun.CONFIG, "known_hosts"))
+def _node(node, ssh_user="root", storage_path=everrun.DEFAULT_STORAGE):
+    return everrun.node_transport(node, ssh_user or "root", None, storage_path or everrun.DEFAULT_STORAGE)
+
+
+def _ssh(node, cmd, ssh_user="root", storage_path=everrun.DEFAULT_STORAGE):
+    t = _node(node, ssh_user, storage_path)
     try:
         return t.run(cmd)
     finally:
@@ -90,15 +93,27 @@ def probe(body):
             raise LiveError(f"{d} is not a directory on the ev2ahv server")
         return {"version": "plan files"}
     errs = []
+    user = getattr(body, "ssh_user", "root") or "root"
+    sp = getattr(body, "storage_path", everrun.DEFAULT_STORAGE)
+    if user != "root":
+        try:
+            leastpriv.check_inputs(user, sp)
+        except ValueError as e:
+            raise LiveError(str(e))
     for n in body.node_addresses:
         try:
-            _ssh(n, "virsh -r list --all --name >/dev/null")
+            t = _node(n, user, sp)
+            t.run(everrun.virsh_ro(t, "list", "--all", "--name") + " >/dev/null")
+            if user != "root":
+                t.caps()   # the root-owned helper from the Least-privilege setup must be installed
         except Exception as e:
             errs.append(f"{n}: {e}")
     if errs:
         raise LiveError("everRun node(s) not reachable over SSH with the ev2ahv key: " + "; ".join(errs)
-                        + ". Add the key shown on the Health page (Appliance SSH key) to root's authorized_keys on "
-                        "every node; see docs/appliance.md, Authorize the appliance SSH key")
+                        + (f". Run the Least-privilege setup (Environment details) on every node for {user}; see docs/least-privilege.md"
+                           if user != "root" else
+                           ". Add the key shown on the Health page (Appliance SSH key) to root's authorized_keys on "
+                           "every node; see docs/appliance.md, Authorize the appliance SSH key"))
     return {"version": "everRun"}
 
 
@@ -136,26 +151,26 @@ def refresh(doc, secret, settings=None):
     elif t == "plans":
         doc["workloads"] = _plan_file_workloads(os.path.expanduser(doc["address"]), settings)
     else:
-        doc["workloads"] = _everrun_workloads(doc["node_addresses"], settings)
+        doc["workloads"] = _everrun_workloads(doc["node_addresses"], settings, doc.get("ssh_user", "root"),
+                                              doc.get("storage_path", everrun.DEFAULT_STORAGE))
         _fill_availability(doc, secret, settings=settings)
     doc["vm_count"] = len(doc.get("workloads", [])) if t != "aos" else doc["vm_count"]
     doc["status"], doc["error"], doc["last_refreshed"] = "Connected", None, time.time()
     return doc
 
 
-def _everrun_workloads(nodes, settings=None):
+def _everrun_workloads(nodes, settings=None, ssh_user="root", storage_path=everrun.DEFAULT_STORAGE):
     states = {}
     for n in nodes:
-        out = _ssh(n, "for d in $(virsh -r list --all --name); do echo \"$d $(virsh -r domstate $d | head -1)\"; done")
-        for line in out.splitlines():
-            if line.strip():
-                name, state = line.split(" ", 1)
-                states.setdefault(name, {})[n] = state.strip()
+        t = _node(n, ssh_user, storage_path)
+        for name in everrun.list_domains(t):
+            states.setdefault(name.strip(), {})[n] = everrun.domain_state(t, name.strip())
     out = []
     for name, st in sorted(states.items()):
         running = [n for n, s in st.items() if s == "running"]
         host = running[0] if running else next(iter(st))
-        xml = _ssh(host, f"virsh -r dumpxml {shlex.quote(name)}")
+        ht = _node(host, ssh_user, storage_path)
+        xml = ht.run(everrun.virsh_ro(ht, "dumpxml", name))
         info = everrun.parse_domain(xml)
         windows = "<hyperv" in xml
         warn = []
@@ -168,7 +183,7 @@ def _everrun_workloads(nodes, settings=None):
         size = 0
         for d in info["disks"]:
             try:
-                size += int(_ssh(host, f"stat -c %s {shlex.quote(d['path'])}").strip()) - everrun.TRAILER_BYTES
+                size += everrun.file_size(ht, d["path"]) - everrun.TRAILER_BYTES
             except Exception:
                 pass
         out.append({"id": name, "name": name, "os_type": "windows" if windows else "linux",
@@ -274,15 +289,28 @@ def engine_plan(plan, vm, src, wl, secret, settings):
         if not name_allowed(vm["name"], settings):
             raise LiveError(f"Name guard: only {guard_prefix(settings)}* source VMs can be migrated. "
                             "Change it in Appliance Settings")
-        info = everrun.discover(vm["name"], src["node_addresses"])
+        info = everrun.discover(vm["name"], src["node_addresses"], ssh_user=src.get("ssh_user", "root"),
+                                storage_path=src.get("storage_path", everrun.DEFAULT_STORAGE))
         p = everrun.build_plan(info, vs.get("target_name") or vm["name"], subnet or "VLAN136", "avcli",
                                writer=settings.get("writer") or DEFAULT_WRITER, disk_bus=vs.get("disk_bus") or "scsi",
-                               plan_name=f"ui-{plan['name']}-{vm['name']}")
+                               plan_name=f"ui-{plan['name']}-{vm['name']}", ssh_user=src.get("ssh_user", "root"),
+                               storage_path=src.get("storage_path", everrun.DEFAULT_STORAGE))
         # everRun web API (no Java); the password reaches the command only through EV2AHV_EVERRUN_PASS
         api = (f"{shlex.quote(sys.executable)} -I {shlex.quote(os.path.join(ROOT, 'ev2ahv', 'everrun_api.py'))} "
                f"--host {shlex.quote(src['address'])} --user {shlex.quote(src['username'])}")
         q = shlex.quote(vm["name"])
         p["source"]["power"].update(status=f"{api} status {q}", stop=f"{api} stop {q}", start=f"{api} start {q}")
+    if vs.get("source_mode") == "snapshot_export" and src["type"] == "everrun":
+        if not settings.get("feature_snapshot_export"):
+            raise LiveError("Snapshot export is a preview feature that is off (Appliance Settings)")
+        ex = settings.get("snapshot_export") or {}
+        if not (ex.get("node_path") and ex.get("appliance_path")):
+            raise LiveError("Snapshot export needs the export share paths: settings snapshot_export.node_path (as the "
+                            "everRun node mounts it) and appliance_path (as this appliance mounts it)")
+        p["source"].update(type="snapshot_export", preview=True, vm=vm["name"], everrun_user=src["username"],
+                           export={"node_path": ex["node_path"], "appliance_path": ex["appliance_path"],
+                                   "format": ex.get("format", "vhdx")})
+        p["source"].pop("qemu_domain", None)
     t = p["target"]
     if vs.get("target_name"):
         t["vm_name"] = vs["target_name"]
@@ -299,7 +327,8 @@ def engine_plan(plan, vm, src, wl, secret, settings):
         t["sockets"] = 1
     if vs.get("final_verify") in ("full", "sample", "none"):
         p.setdefault("sync", {})["final_verify"] = vs["final_verify"]
-    if vs.get("cbt") == "auto" and p["source"].get("type") == "direct" and p["source"].get("qemu_domain"):
+    if vs.get("cbt") == "auto" and vs.get("cbt_confirmed") and p["source"].get("type") == "direct" \
+            and p["source"].get("qemu_domain") and p["source"].get("sudo") != "exact":
         p.setdefault("sync", {})["cbt"] = "auto"   # default stays off; the plan validator rejects auto elsewhere
     if plan.get("cluster"):
         t["cluster"] = plan["cluster"]

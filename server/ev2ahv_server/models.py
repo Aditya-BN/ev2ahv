@@ -135,6 +135,7 @@ class VmSettings(BaseModel):
     guest_address: Optional[str] = Field(None, description="IP the server uses to reach the guest for automatic prep")
     cbt: Literal["off", "auto"] = Field("off", description="changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md). " + CBT_WARNING)
     cbt_confirmed: bool = Field(False, description="must be true to switch cbt to auto: the operator has read the Stratus warning")
+    source_mode: Literal["direct", "snapshot_export"] = Field("direct", description="snapshot_export is a preview behind the appliance setting feature_snapshot_export (docs/snapshot-export.md)")
     final_verify: Literal["full", "sample", "none"] = Field("full", description="how the final sync checks the target after its source pass: full (hash the target too, default), sample (compare a random 1 percent), none (trust the recorded digests); docs/cbt.md")
 
 
