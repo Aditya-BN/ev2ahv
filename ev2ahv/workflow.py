@@ -399,7 +399,7 @@ class Migration:
 
     def parallel_count(self, disks):
         """How many disks of this VM are copied at the same time: sync.parallel_disks, auto = min(disks, 4)."""
-        want = self.p["sync"].get("parallel_disks", "auto")
+        want = os.environ.get("EV2AHV_PARALLEL_DISKS") or self.p["sync"].get("parallel_disks", "auto")   # env: lab override
         want = self.MAX_AUTO_PARALLEL if want in (None, "auto") else int(want)
         return max(1, min(disks, want))
 
@@ -444,6 +444,10 @@ class Migration:
             self.state.set("algo", algo)
             n = self.parallel_count(len(prepared))
             total_mbps = self.p["source"].get("max_mbps", 0) or 0
+            if os.environ.get("EV2AHV_SOURCE_MAX_MBPS"):   # lab override of the cap the console writes into plans (100)
+                total_mbps = float(os.environ["EV2AHV_SOURCE_MAX_MBPS"])
+                for _, reader, _ in prepared:
+                    reader.max_mbps = total_mbps
             if n > 1 and total_mbps:
                 for _, reader, _ in prepared:
                     reader.max_mbps = total_mbps / n
