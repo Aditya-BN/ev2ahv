@@ -891,9 +891,23 @@ Logs from the appliance are in UTC; the console converts to its timezone setting
 
 Choose **Support bundle** in the left rail (admins; contents and redaction in 10.4). Send it with a description of what you did and the time in UTC.
 
+## 11.5a Migration report
+
+Open a plan that has started and choose **Download report**, or use the same button on a completed VM in the migration progress view. The report is a clean page you can hand to the customer. It shows:
+
+- the plan summary: source and target environments, who created and started the plan, schedule and settings;
+- for each VM: a timeline (seed, each resync, cutover, rollback), data copied and sent, downtime, the final sync and how it was verified, the prep-check results, the power and IP check after cutover, and the target VM;
+- the audit trail and the appliance version.
+
+Formats: **HTML** (opens in a new tab; use its **Print / Save as PDF** button), **Print / Save as PDF** (the same page; the appliance cannot make PDF files itself, so your browser does it), and **CSV** (one row per VM). Passwords and tokens are removed, the same way as in the support bundle. The times use the timezone in Appliance Settings.
+
+## 11.5b Notifications
+
+In **Appliance Settings**, **Notifications**, turn on notifications and fill in an SMTP server (host, port, encryption, user, password, from, to) and/or a webhook URL. Pick the events: VM Ready to Cutover, VM Failed, Cutover completed, Rollback completed. Use **Send test** to check the settings. The password and the webhook URL are stored encrypted and are never shown again. The webhook receives a JSON POST with `event`, `plan`, `vm`, `detail`, `time` and `text`. If sending fails, the appliance retries a few times (after 5 s, 30 s and 2 min) in the background; migrations never wait for it. If it gives up, an event appears in the Events list.
+
 ## 11.6 Monitoring
 
-The appliance exports no metrics and sends no email, SNMP trap or webhook when a VM fails. Options today:
+Failures can be sent by email or webhook (see 11.5b). The appliance exports no metrics and sends no SNMP trap. Options today:
 
 - Watch the dashboard counts and the Events page.
 - Poll the REST API (Appendix A) from your own monitoring: `GET /api/v2/plans` returns each VM's state, error and check results, and `GET /api/v2/events` returns warnings and errors. Both need a session cookie.
