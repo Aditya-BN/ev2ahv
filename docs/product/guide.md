@@ -424,11 +424,16 @@ A migration plan names a source, a target, a set of VMs, how their networks map,
 
 ![Network mapping step](img/wizard-step3-network.png)
 
+![Per-NIC override in VM settings](img/wizard-step5-nic-override.png)
+
 For each source network, choose the target subnet. Subnets show their type, VLAN or overlay (with the VPC name).
 
 - Attaching a VM to an overlay (VPC) subnet works. Keeping the source IP address on an overlay subnet needs an address reservation in the VPC, which ev2ahv does not make.
-- **In this version, every NIC of a VM is attached to the first subnet you map.** A VM with NICs on two different source networks ends up with both NICs on the same target subnet. Fix the second NIC after cutover, or do not migrate such VMs with this version.
-- **Test network (optional).** Tick this to name an isolated subnet for test migrations (8.4). It should be non-routable and separate from your production network, because the test VM is a copy of the source with a different MAC address and the same guest IP configuration.
+- **Each NIC gets its own subnet.** ev2ahv records every source NIC (MAC address, source network, model). A NIC goes to the subnet you mapped for its source network, so a VM with NICs on two source networks ends up on two target subnets. NIC order, MAC addresses (when "Retain MAC addresses" is on) and the model are kept. The model is VirtIO, or E1000 if the source NIC is e1000; other models become VirtIO.
+- **Override one NIC.** In step 5 (VM settings), the **Network adapters** table lists every NIC of every VM. Choose a subnet there to override the mapping for that one NIC.
+- **Every NIC must be mapped.** If a NIC has no subnet, from the mapping or an override, the plan does not start and the message names the NIC. The prep-check also shows a "Network mapping" line per VM.
+- **Plans saved before this version** with a single mapping still put all NICs on that subnet, and the prep-check shows a warning. Map each network again to fix it.
+- **Test network (optional).** Tick this to name an isolated subnet for test migrations (8.4). You choose a test subnet per source network, so each NIC of the test VM goes to its own test subnet. A NIC whose network has no test subnet uses the first test subnet you chose. It should be non-routable and separate from your production network, because the test VM is a copy of the source with a different MAC address and the same guest IP configuration.
 
 ## 6.3 VM settings
 

@@ -28,7 +28,6 @@ Take an item by posting its ID on the shared board (see [AGENTS.md](../AGENTS.md
 | D26 | P1 | NGT install (`install_ngt`) has never been tested on a real guest. Test it on Linux and Windows at cutover (NGT ISO through Prism, install, NGT shown in Prism), and a failed install must not fail the cutover. Owner 2026-11-28: high priority, root. | guest, engine |
 | D27 | P1 | Stratus research (docs/research/stratus-support.md): QEMU monitor commands are unsupported in spirit ("make no changes to the QEMU virtualization engine"), so CBT (`sync.cbt`) must stay opt-in with a clear warning in the UI and docs; root SSH plus a helper is a gray area. Add a supported-path source mode: everRun snapshot + `avcli vm-snapshot-export` (VHD/VHDX to NFS/CIFS) for seeding, plus a non-root read-only host account option. Send the drafted questions to Stratus support. | engine, docs, UI |
 | D28 | P1 | Bandwidth page policies are stored but never applied; plans use a fixed cap. Apply the active policy (schedule, Mbps) to seeds and resyncs. Found while writing the product guide. | server/live.py, engine |
-| D29 | P1 | Every NIC of a VM is attached to the first mapped subnet. Map each source NIC to its own target subnet (wizard, plan, builder). | web, server, builder |
 | D30 | P2 | The Source VM name prefix guard defaults to `ev2ahv-`, which blocks every customer VM until changed. Make it empty by default on a customer appliance (keep the lab default via config), and show it clearly in Settings. Also: the Test action falls back to the production subnet when no test network is set; refuse instead. | server, web |
 
 ## What to test
@@ -45,6 +44,8 @@ Take an item by posting its ID on the shared board (see [AGENTS.md](../AGENTS.md
 | T15 | Later: MySQL / MariaDB on Linux: same as T14 (InnoDB crash recovery clean, CHECKSUM TABLE) | MariaDB on a Rocky test guest with sysbench | DB consistent on AHV; latency impact measured |
 
 ## Done (recent)
+
+- 2026-11-29: D29 done in code and unit tests (branch adit/nic): discovery records each NIC's source bridge, MAC and model; the plan stores subnet (and test subnet) per NIC; the engine creates each NIC on its own subnet with MAC retention and order kept; per-NIC override in wizard step 5 (`vm_settings.nic_subnets`, NIC index to subnet); the plan refuses to start with an unmapped NIC (HTTP 400 naming it); old single-mapping plans still put all NICs on that subnet, with a WARN. Test network is per NIC too (per source network, fallback to the first test subnet). NOT done: a lab test with a real multi-NIC everRun VM (discovery of the `<source bridge>` name on real libvirt XML is unconfirmed; E1000 mapping untested on AHV). Mock now has a 2-NIC VM (erp-gw01).
 
 - 2026-11-28: v0.3.9 released (unsigned bundle), v0.3.10 adds the ConfigDrive `ev2ahv:` network/hostname/NTP opt-in, `ev2ahv-config --set-*` flags and the OVA build; T6 and T7 done (see Tests). Open: sign upgrade bundles (no key on the bastion), import the OVA in the PC UI.
 
