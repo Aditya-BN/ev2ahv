@@ -225,13 +225,22 @@ def cmd_quiesce(devices, max_seconds=300, stdin=None, out=None, hold_extra=None)
         signal.signal(s, on_signal)
     try:
         os.sync()
-        done = []
-        for fd, name in zip(fds, names):
-            fcntl.ioctl(fd, FIFREEZE, 0)
-            done.append(fd)
+        skipped = []
+        for i, (fd, name) in enumerate(zip(list(fds), list(names))):
+            try:
+                fcntl.ioctl(fd, FIFREEZE, 0)
+            except OSError as e:
+                if e.errno != errno.EOPNOTSUPP:      # e.g. vfat (the EFI system partition) cannot be frozen
+                    raise
+                skipped.append(name)
+                fds.remove(fd)
+                names.remove(name)
+                os.close(fd)
+        if not fds:
+            raise OSError("no filesystem could be frozen")
         state["frozen"] = True
         deadline = time.monotonic() + max_seconds
-        out.write("frozen %d %s\n" % (len(names), ",".join(names)))
+        out.write("frozen %d %s%s\n" % (len(names), ",".join(names), (" skipped " + ",".join(skipped)) if skipped else ""))
         out.flush()
         while True:
             left = deadline - time.monotonic()
@@ -253,8 +262,8 @@ def cmd_quiesce(devices, max_seconds=300, stdin=None, out=None, hold_extra=None)
                 out.write("%s\n" % ("frozen" if state["frozen"] else "thawed"))
                 out.flush()
     except BaseException:
+        state["frozen"] = True
         release("error")
-        thaw_all(done if "done" in dir() else [])
         raise
     finally:
         os.close(wfd)       # the watchdog sees EOF and makes one more (harmless) thaw attempt
