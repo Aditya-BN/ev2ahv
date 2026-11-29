@@ -388,6 +388,18 @@ After you save, the environment lists its VMs with operating system, power state
 
 Two things appear in the inventory as warnings: a VM that does not run on exactly one node, and a VM whose name does not match the Source VM name prefix (4.5). A VM with only virtio-blk disks is flagged too, as a hint to use PCI at first for Windows (section 6.4).
 
+## 5.1a Agent mode (preview)
+
+Some sites do not want anything run on the everRun nodes. Agent mode reads the VM's disks from **inside the VM** instead, so the nodes are never logged in to. It works for Linux guests only for now, and you set it up with a plan file and the command line (it is not in the wizard yet).
+
+1. The VM needs sshd, Python 3 and `sudo`. You give ev2ahv one-time access to install the agent (`guest.user` and the appliance's key).
+2. Run `ev2ahv agent-install <plan>`. This adds a locked user `ev2ahv-agent`, two small files under `/usr/local/lib/ev2ahv-agent`, and a key that works only from the appliance. The key expires after 14 days.
+3. Seeds and resyncs read the live disks, as before, at low priority.
+4. At cutover the agent freezes the VM's filesystems (`fsfreeze`), copies the last changes, checks them, and ev2ahv powers the VM off. Downtime is the same as a normal cutover. If the connection is lost, the VM thaws by itself.
+5. When you are done, run `ev2ahv agent-remove <plan>`.
+
+Plan lines (see `docs/agent-mode.md` for all of it): `source: {type: agent, host: <VM address>, power: {...}}`.
+
 ## 5.2 The Nutanix target
 
 | Field | Value |
