@@ -108,6 +108,10 @@ core, ~23 % disk utilisation). Use 50 when the guest is latency-sensitive or the
 speed (60 GiB allocated: about 10 min at 100 MiB/s). Hash-only resyncs read the same amount, so `sync.cbt: auto`
 (docs/cbt.md, experimental) cuts the load of a resync as well as its time.
 
+The console applies this default (D28): with no Bandwidth policy a seed or resync reads at 100 MiB/s. Policies (schedule,
+per environment or global, 0 = unlimited) and a plan override (`schedule.max_mbps`) replace it; the engine re-reads the
+limit from `<plan dir>/<vm>.rate` about every second between batches, so a schedule change applies mid-pass (server/ev2ahv_server/bandwidth.py).
+
 ### In-guest backup during a seed or resync (D15 b/c/d, measured 2026-11-28, appliance-3 0.3.9, win22 on everRun)
 
 Windows Server Backup (built-in, VSS, `Install-WindowsFeature Windows-Server-Backup`, 558 s to install on this slow guest) backed up

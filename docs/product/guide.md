@@ -339,7 +339,7 @@ Open **Settings** in the left rail (Appliance Settings). Two values matter befor
 
 | Setting | Default | What to do |
 |---|---|---|
-| Source VM name prefix | `ev2ahv-` | A safety guard: only source VMs whose name starts with this text can be migrated. The default blocks every VM that is not named `ev2ahv-...`. Enter the prefix your VMs share, or leave it empty to allow any VM. Each change is logged as a warning event |
+| Source VM name prefix (name guard) | empty (no guard) | An optional safety net: when you enter a prefix, only source VMs whose name starts with it can be migrated, and every other VM is blocked. Leave it empty if any VM may be migrated. Settings shows a yellow warning while a prefix is set, so a forgotten guard is easy to see. Each change is logged as a warning event. An appliance upgraded from an older version keeps the guard it had (`ev2ahv-`), so clear it here if it blocks your VMs |
 | Timezone | Asia/Jakarta (WIB) | Used to display dates and as the default for schedules. Set your own |
 | Default resync interval | 1 hour | How often a seeded VM is resynced while it waits for cutover. A plan can override it |
 
@@ -592,7 +592,7 @@ In our lab a resync of the 70 GiB Windows VM took 188 seconds under a write load
 A test migration is the only way to see that the guest boots on AHV before the window. Choose **Test** on a VM that is Ready to Cutover. ev2ahv takes the staging disks as of the last sync, offlines them, clones them into a second VM named `<target name>-test` with new MAC addresses on the test subnet, and powers it on. The source keeps running.
 
 <div class="callout warn" markdown="1"><b>Define a test network first</b><br>
-If the plan has no test subnet, the test VM is attached to the first mapped subnet, which is your production network. A guest with a static IP would then clash with the running source. Tick the test network in step 3 and pick an isolated, non-routable subnet before you use Test.</div>
+A test VM keeps the source's guest IP settings, so on your production network it would clash with the running source. For that reason ev2ahv refuses to run a test when the plan has no test network: the Test dialog says so and the button stays off. Tick the test network in step 3 and pick an isolated, non-routable subnet, then use Test.</div>
 
 What a test shows, and what it does not:
 
@@ -756,7 +756,17 @@ How to read it:
 
 **Not measured:** several disks or several VMs at once, a production workload, an in-guest backup agent running at the same time, an everRun snapshot, a Stratus backup.
 
-**What the appliance does today.** Plans that the console builds for everRun sources cap reads at `max_mbps: 100`. The **Bandwidth** page in the console stores throttling policies, but this version does not apply them to transfers. If you need a different cap, ask us; it can be set in plan files outside the console.
+**How the appliance applies limits.** Every seed and resync reads the source at the limit in force at that moment, in MiB/s. Choose it on the **Bandwidth** page (Create Policy):
+
+- A policy has a name, an environment (or all environments), a schedule and a limit. Schedules are `Always`, `Weekdays 08:00-18:00`, `Nights 18:00-08:00` (every night until 08:00) and `Weekends`. Times follow the appliance timezone from Settings. A window includes its start time and ends at its end time, so 18:00 already counts as night.
+- Tick **Unlimited** to remove the cap while the policy is active.
+- With no active policy the limit is 100 MiB/s, the recommendation above.
+- If several policies are active, a policy for the plan's own environment wins over one for all environments; between equals the lowest limit wins.
+- A plan can carry its own limit (API field `schedule.max_mbps`, 0 = unlimited). It wins over every policy. The console has no screen for it yet.
+- A change, whether you edit a policy or a schedule boundary passes, takes effect within a few seconds, also in the middle of a seed or resync, and is logged in Events. A hash-only pass in progress finishes at the limit it started with.
+- The Progress page shows the limit in force for the plan next to its status.
+
+Note that the Bandwidth page now counts in MiB/s, the unit the transfers use. Policies you created in an earlier version were never applied; check their numbers before you rely on them.
 
 ## 9.4 Tuning
 

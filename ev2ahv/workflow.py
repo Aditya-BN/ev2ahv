@@ -847,11 +847,11 @@ class Migration:
 
     def test_subnet(self, nic=None):
         """Test subnet of one NIC: its own (D29, from the source network's mapping), else the plan-wide
-        target.test_subnet, else its production subnet. Without a NIC: the first NIC's."""
+        target.test_subnet, else None: there is no fallback to the production subnet (D30b). Without a NIC: the first NIC's."""
         t = self.p["target"]
         nics = self.p.get("nics") or []
         nic = nic or (nics[0] if nics else {})
-        return nic.get("test_subnet") or t.get("test_subnet") or nic.get("subnet")
+        return nic.get("test_subnet") or t.get("test_subnet") or None   # D30b: never the production subnet
 
     def test(self):
         """Boot a copy of the last synced data on the test subnet while the source keeps running. The staging disks are
@@ -869,6 +869,10 @@ class Migration:
         if existing:
             raise RuntimeError(f"test VM {name} already exists. Discard it first")
         subnet = self.test_subnet()
+        if not subnet or not all(self.test_subnet(n) for n in self.p.get("nics") or []):
+            raise RuntimeError("no test network is defined for this plan, so the test is refused: a test copy on the "
+                               "production network would clash with the running source. Add a test network to the "
+                               "plan (target.test_subnet) and try again")
         if self.dry_run:
             log.info("[dry-run] clone %d staging disk(s) into %s on %s and power it on", len(staging), name, subnet)
             return {"dry_run": True}
