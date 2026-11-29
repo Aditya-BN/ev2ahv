@@ -1,3 +1,18 @@
+# CHECKPOINT 2026-11-29 10:50 WIB (owner paused the swarm again)
+
+Merged into main (dbbb40f, CI green, 332 tests): nic (D29), report (report + notifications), stratus (D27), policy (D28, D30), cutover (D8b), ngt (D26), plus the D15 docs.
+Not merged:
+- adit/perf: parallel disks + faster writes, head 9e17f98. It was mid lab test on the Rocky pair.
+- adit/agent: D25 agent mode, WIP a76155c. It was mid cutover verify of the AHV-only test pair.
+Lab at pause (checked):
+- Rocky runs on everRun; AHV ev2ahv-rocky9-app2 is OFF.
+- ev2ahv-agentsrc-1 is OFF; ev2ahv-agentsrc-1-ahv is ON.
+- win22 runs on AHV (ev2ahv-win22-app3, with NGT); its everRun source is stopped.
+- Appliances 2, 3 and 4 are ON (appliance-2 may run a perf dev bundle; appliance-4 may run an agent dev bundle). writer-root is ON.
+Resume: say "resume the swarm". The auto-continue task (trig_016G221qSDhaRkX9GTSrUJC7) is disabled; the agent ids are in ~/.config/ev2ahv/swarm-agents.txt.
+After perf and agent are merged: the release (build, tag, upgrade the 3 appliances, product guide PDF).
+Autopilot (cron, read-only) keeps running every 2 h; see ~/.local/state/ev2ahv-autopilot/latest.md.
+
 # CHECKPOINT 2026-11-28 14:30 WIB (owner paused the swarm; resume tonight)
 
 All 9 agents stopped at the usage limit (reset 14:20 WIB). Unfinished work is committed and pushed as WIP on these branches (none merged, all untested):
