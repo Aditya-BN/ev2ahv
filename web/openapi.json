@@ -2792,6 +2792,19 @@
                         "type": "object",
                         "title": "Verify",
                         "description": "power state and reachability seen by verify"
+                    },
+                    "ngt": {
+                        "anyOf": [
+                            {
+                                "additionalProperties": true,
+                                "type": "object"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Ngt",
+                        "description": "Install NGT result (status installed, already or failed; version; error). A failure is a warning, never a failed cutover"
                     }
                 },
                 "type": "object",

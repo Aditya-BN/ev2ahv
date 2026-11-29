@@ -520,7 +520,7 @@ In the wizard, automatic mode shows the Windows and Linux credential forms. The 
 
 Both scripts have a read-only check mode (no flag on Linux, `-Mode Check` on Windows) and are safe to run twice. The modes that change things accept `--dry-run` (Linux) or `-DryRun` (Windows), which prints what would change.
 
-**After cutover (cleanup).** On the migrated VM on AHV, run `prep-linux.sh --cleanup` or `prep-windows.ps1 -Mode Cleanup`. It removes Stratus guest software (Linux packages matched by name, with system packages protected; the Stratus agent on Windows), removes ghost NICs on Windows, and can install Nutanix Guest Tools with `-InstallNgt` when the NGT ISO is attached. **The console does not run cleanup for you in this version**; download the script from the plan and run it on the new VM.
+**After cutover (cleanup).** On the migrated VM on AHV, run `prep-linux.sh --cleanup` or `prep-windows.ps1 -Mode Cleanup`. It removes Stratus guest software (Linux packages matched by name, with system packages protected; the Stratus agent on Windows), removes ghost NICs on Windows. Installing Nutanix Guest Tools is a separate option (Install NGT) that the cutover handles for you. **The console does not run cleanup for you in this version**; download the script from the plan and run it on the new VM.
 
 ## 7.3 The VirtIO driver source
 
@@ -1161,7 +1161,7 @@ The environment passwords and API keys are accepted on create and update and nev
 | Retain static IP | `prep.retain_ip` | on | Save IP configuration and re-apply it on AHV |
 | Retain MAC | `prep.retain_mac` | on | Keep the source MACs. A NIC without a known MAC cannot keep one |
 | Uninstall guest tools | `prep.uninstall_guest_tools` | on | Remove Stratus software at cleanup |
-| Install NGT | `prep.install_ngt` | off | Install Nutanix Guest Tools at cleanup (Windows, ISO attached) |
+| Install NGT | `prep.install_ngt` | off | After a verified cutover, install Nutanix Guest Tools in the new VM (Linux over SSH, Windows over WinRM). See "Install NGT" below |
 | Bypass guest operations | `prep.bypass_guest_ops` | off | Skip preparation and its checks |
 | VirtIO driver source | `prep.virtio_source` | none | Path of the virtio-win ISO on the appliance |
 | Target name | `vm_settings.<vm>.target_name` | Source name | |
@@ -1205,3 +1205,16 @@ Other tools on the appliance:
 | `sudo ev2ahv-upgrade apply`, `rollback`, `status`, `prune` | Upgrade tool (11.1) |
 | `systemctl status ev2ahv` | Application service |
 
+
+
+### Install NGT
+
+Turn on **Install NGT** in the wizard and, after the cutover has verified the new VM, ev2ahv installs Nutanix Guest Tools (NGT) in it:
+
+1. Prism puts the NGT ISO into an empty CD-ROM of the VM. ev2ahv creates the VM with an empty CD-ROM for this, because AHV cannot add a CD-ROM to a running VM.
+2. ev2ahv runs the installer from that ISO inside the guest: over SSH for Linux (the installer takes about 2 to 3 minutes), over WinRM for Windows (silent setup).
+3. It waits until Prism shows NGT as installed and communicating, then ejects the ISO.
+
+What you need: the guest address and the same guest login you use for preparation (Linux: root or the SSH key, Windows: the administrator password), and the cluster must be able to reach the guest so NGT can report back. The Linux installer takes packages from the ISO but may also try the distribution's repositories, so it is slower when the guest has no internet.
+
+If the install does not work, the cutover still counts as successful. The plan shows a warning and the result lists `ngt: failed` with the reason, and you can install NGT by hand later. With Bypass guest operations or no guest address, the step is skipped with a warning.

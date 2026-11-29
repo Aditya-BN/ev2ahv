@@ -721,3 +721,18 @@ docs/runbook.md section 7; the numbers:
 Not done: two VMs at once (T13/T9, the Rocky pair is a colleague's), unlimited `max_mbps` (not settable on the appliance without root), a Stratus-side
 snapshot or backup, support's view. Lab end state: AHV `ev2ahv-win22-app3` ON, everRun source stopped, plan Completed. Left in the guest: `C:\ev2ahv-bk\target.vhdx` (13.4 GiB,
 C: has 33 GiB free), Windows Server Backup installed, the backup catalog. The 15-minute schedule is unchanged.
+
+## D26: NGT install routine, 2026-11-28/29 (UTC; v0.3.10 plus `ev2ahv/ngt.py`)
+
+What was run: the routine `ngt.install()` (mount NGT ISO through Prism v4, run the installer in the guest, poll Prism, eject) directly against AHV VMs. **Not run:** a full migration cutover with Install NGT on; the cutover wiring (`Migration.install_ngt`, builder CD-ROM) is covered by unit tests only.
+
+| Item | Result |
+|---|---|
+| Prism API | `insert-iso` needs an **empty CD-ROM**; AHV cannot hot-add IDE/SATA ("IDE/SATA disk hot add is not supported", error 30105) and the cloud-init CD-ROM does not count (`kNoFreeCdRomSlot`, 31100). So the builder now creates the VM with an empty SATA CD-ROM when NGT is on. A CD-ROM can be added only while the VM is off |
+| Linux, `ev2ahv-ngt-linux` (Rocky 9.8 GenericCloud, 10.12.136.177, VLAN136, cloud-init key) | Clean run: **installed in 185.9 s**; Prism v4 guest-tools: `isInstalled` true, `isReachable` true, `isEnabled` true, version 4.5.1. `isIsoInserted` kept showing true for some seconds after the eject, then false |
+| Linux installer | `sh /mnt/ngt/installer/linux/install_ngt.sh -o install` after mounting the label `NUTANIX_TOOLS` device. About 2 to 3 min (rpm path). Gotcha: `install_ngt.sh --help` does **not** only print help: it started an upgrade/install in the background (about 22 min on a guest without internet that time). The first `-o install` failed with a GPG error while that background run was active |
+| Windows, `ev2ahv-win22-app3` (10.12.136.161, WinRM) | NGT 4.5.1 installed with `setup.exe /quiet ACCEPTEULA=yes /norestart` from the ISO (label `NUTANIX_TOOLS`); Prism: installed, reachable, enabled, ISO ejected; services Nutanix Guest Agent and Self Service Restore Gateway running. The VM had no CD-ROM, so it was shut down (ACPI shutdown did not finish in 600 s; `shutdown /s` over WinRM worked), a SATA CD-ROM added, and powered on (one power cycle) |
+| Windows bug found and fixed | `Start-Process -Wait` never returned after setup finished (it waits for the msiexec service process). Replaced by `WaitForExit` on setup.exe; the fixed script returned in 6 s (rc 1 when NGT is already installed, which `install()` checks first). The full install with the fixed script was **not** repeated (uninstalling NGT would also remove the Nutanix VirtIO MSI) |
+| Failure handling | Unit tests: installer failure, mount failure, Prism never reporting, and the cutover wrapper never raising (warning event `ngt-warning`, `cutover_result.ngt.status = failed`). Not tried against a real failing guest |
+
+Left in the lab: `ev2ahv-win22-app3` is ON with NGT installed and an extra empty SATA CD-ROM. `ev2ahv-ngt-linux` was deleted.
