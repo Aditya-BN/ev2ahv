@@ -37,6 +37,32 @@ def image_space_needed(sizes, image_format="qcow2"):
     return sum(sizes) + (max(sizes, default=0) if image_format == "qcow2" else 0)
 
 
+class RateShare:
+    """Splits one read cap (MiB/s) evenly between the disks that are syncing right now. When a disk finishes, the
+    others get its share at once (set_rate reaches the running helper processes), so the total stays at the cap
+    while any disk is still running. total 0 means unlimited."""
+
+    def __init__(self, total):
+        self.total, self.active, self.lock = float(total or 0), [], threading.Lock()
+
+    def _rebalance(self):
+        if self.total and self.active:
+            share = self.total / len(self.active)
+            for r in self.active:
+                r.set_rate(share)
+
+    def start(self, reader):
+        with self.lock:
+            self.active.append(reader)
+            self._rebalance()
+
+    def done(self, reader):
+        with self.lock:
+            if reader in self.active:
+                self.active.remove(reader)
+            self._rebalance()
+
+
 class Migration:
     def __init__(self, plan, prism, dry_run=False, progress=None):
         self.p, self.prism, self.dry_run, self.progress = plan, prism, dry_run, progress
@@ -448,21 +474,24 @@ class Migration:
                 total_mbps = float(os.environ["EV2AHV_SOURCE_MAX_MBPS"])
                 for _, reader, _ in prepared:
                     reader.max_mbps = total_mbps
-            if n > 1 and total_mbps:
-                for _, reader, _ in prepared:
-                    reader.max_mbps = total_mbps / n
+            share = RateShare(total_mbps) if n > 1 else None
             kw = {"batch": int(self.p["sync"]["batch"]), "progress": self.progress, "stop": abort.is_set,
                   "fsync_bytes": int(float(self.p["sync"].get("fsync_mib", 128)) * 1024 ** 2)}
             log.info("syncing %d disk(s), %d at a time%s", len(prepared), n,
-                     f", {total_mbps / n:.1f} MiB/s each of {total_mbps}" if n > 1 and total_mbps else "")
+                     f", sharing {total_mbps} MiB/s" if n > 1 and total_mbps else "")
 
             def one(item):
                 disk, reader, writer = item
+                if share:
+                    share.start(reader)
                 try:
                     return disk["name"], dict(self._sync_disk(disk, reader, writer, algo, kw, verify, final))
                 except BaseException:
                     abort.set()
                     raise
+                finally:
+                    if share:
+                        share.done(reader)
 
             if n == 1:
                 for item in prepared:

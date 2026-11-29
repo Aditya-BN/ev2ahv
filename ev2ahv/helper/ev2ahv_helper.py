@@ -18,6 +18,7 @@ import os
 import stat
 import struct
 import sys
+import threading
 import time
 import zlib
 
@@ -70,6 +71,25 @@ class Throttle:
         self.rate = max_mbps * 1024 * 1024 if max_mbps else 0
         self.start = time.monotonic()
         self.sent = 0
+
+    def set(self, max_mbps):
+        """Change the rate while running (the client shares one cap between disks and rebalances it). The window
+        restarts, so a lower rate does not stall and a higher one does not burst."""
+        self.rate = max_mbps * 1024 * 1024 if max_mbps else 0
+        self.start = time.monotonic()
+        self.sent = 0
+
+    def watch(self, stream):
+        """Apply `rate <MiB/s>` lines that arrive on `stream` (the client's rebalancing) from a daemon thread."""
+        def run():
+            try:
+                for line in stream:
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] == "rate":
+                        self.set(float(parts[1]))
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=run, daemon=True).start()
 
     def account(self, n):
         if not self.rate:
@@ -176,6 +196,8 @@ def cmd_size(args):
 def cmd_hash(args):
     reader = Reader(args.device, args.chunk, args.limit)
     throttle = Throttle(args.max_mbps)
+    if args.max_mbps:
+        throttle.watch(sys.stdin)
     end = reader.count if args.end is None else min(args.end, reader.count)
     out = sys.stdout
     for index in range(args.start, end):
@@ -207,6 +229,9 @@ def cmd_read(args):
     for line in sys.stdin:
         line = line.strip()
         if not line:
+            continue
+        if line.startswith("rate "):
+            throttle.set(float(line.split()[1]))
             continue
         index = int(line)
         data = reader.read(index)

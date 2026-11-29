@@ -334,17 +334,55 @@ class ParallelDisks(unittest.TestCase):
         self.m._sync_all()
         self.assertEqual(peak[0], 1)
 
-    def test_max_mbps_is_split(self):
-        seen = []
-        orig = self.m._sync_disk
-        self.m._sync_disk = lambda disk, reader, *a, **kw: (seen.append(reader.max_mbps), orig(disk, reader, *a, **kw))[1]
-        self.m.p["source"]["max_mbps"] = 100
-        self.m._sync_all()
-        self.assertEqual(seen, [25.0] * 5)
-        seen.clear()
-        self.m.p["sync"]["parallel_disks"] = 1
-        self.m._sync_all()
-        self.assertEqual(seen, [100] * 5)
+    def test_max_mbps_is_shared_and_rebalanced(self):
+        from ev2ahv.workflow import RateShare
+
+        class R:
+            def __init__(self): self.rate = None
+            def set_rate(self, r): self.rate = r
+        a, b, c, d = R(), R(), R(), R()
+        sh = RateShare(100)
+        for r in (a, b, c, d):
+            sh.start(r)
+        self.assertEqual([r.rate for r in (a, b, c, d)], [25.0] * 4)
+        sh.done(a); sh.done(b)
+        self.assertEqual((c.rate, d.rate), (50.0, 50.0))     # the finished disks' share goes to the running ones
+        sh.done(c)
+        self.assertEqual(d.rate, 100.0)
+        unl = RateShare(0); r = R(); unl.start(r)
+        self.assertIsNone(r.rate)                            # unlimited stays unlimited
+
+    def test_sync_all_uses_the_share(self):
+        starts = []
+        from ev2ahv import workflow
+        orig = workflow.RateShare.start
+        workflow.RateShare.start = lambda self, r: (starts.append(self.total), orig(self, r))[1]
+        try:
+            self.m.p["source"]["max_mbps"] = 100
+            self.m._sync_all()
+            self.assertEqual(starts, [100.0] * 5)
+            starts.clear()
+            self.m.p["sync"]["parallel_disks"] = 1
+            self.m._sync_all()
+            self.assertEqual(starts, [])                     # one at a time: each disk keeps the whole cap
+        finally:
+            workflow.RateShare.start = orig
+
+    def test_helper_applies_rate_change_while_hashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            with open(src, "wb") as f:
+                for _ in range(32):
+                    f.write(os.urandom(C))                    # 2 MiB: 4 s at 0.5 MiB/s
+            r = LocalReader(src, chunk=C, max_mbps=0.5)
+            t0 = time.time()
+            it = r.hashes("blake2b")
+            first = next(it)
+            r.set_rate(0)                                     # unlimited from here on
+            rest = list(it)
+            self.assertEqual(len(rest) + 1, 32)
+            self.assertLess(time.time() - t0, 3.0)
+            r.close()
 
     def test_failure_stops_the_others_and_keeps_their_progress(self):
         orig = self.m._sync_disk

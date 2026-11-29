@@ -1,5 +1,5 @@
 """Runs the block helper locally or over ssh, and speaks its framed protocol."""
-import io, json, os, shlex, socket, struct, subprocess, uuid, zlib
+import io, json, os, shlex, socket, struct, subprocess, threading, uuid, zlib
 
 from .helper import ev2ahv_helper as helper
 
@@ -129,6 +129,8 @@ class BlockEndpoint:
         self.compress = False    # zlib on the wire (D31); set before the first read or write
         self._reader = self._writer = None
         self._size = None
+        self._io = threading.Lock()   # stdin of the reader and of the running hash process is shared with set_rate()
+        self._hasher = None
         self.t.setup()
 
     def caps(self):
@@ -140,6 +142,18 @@ class BlockEndpoint:
         size = self._size
         return size if self.limit is None else min(size, self.limit)
 
+    def set_rate(self, mbps):
+        """Change the read cap (MiB/s, 0 = unlimited) now, including the streams that are running."""
+        self.max_mbps = mbps
+        with self._io:
+            for p in (self._hasher, self._reader):
+                if p is not None and p.stdin:
+                    try:
+                        p.stdin.write(f"rate {mbps}\n".encode())
+                        p.stdin.flush()
+                    except (OSError, ValueError):
+                        pass   # that stream just ended
+
     def hashes(self, algo, start=0, limit=None):
         args = ["hash", self.device, "--chunk", self.chunk, "--algo", algo, "--start", start]
         limit = self.limit if limit is None else limit
@@ -147,7 +161,8 @@ class BlockEndpoint:
             args += ["--limit", limit]
         if self.max_mbps:
             args += ["--max-mbps", self.max_mbps]
-        p = self.t.popen(*args)
+        p = self.t.popen(*args, stdin=subprocess.PIPE if self.max_mbps else subprocess.DEVNULL)
+        self._hasher = p
         done = False
         try:
             for raw in iter(p.stdout.readline, b""):
@@ -157,8 +172,14 @@ class BlockEndpoint:
                     break
                 yield int(a), b
         finally:
+            self._hasher = None
             if not done:
                 p.kill()
+            if p.stdin:
+                try:
+                    p.stdin.close()
+                except OSError:
+                    pass
             p.stdout.close()
             err = p.stderr.read().decode(errors="replace")
             p.stderr.close()
@@ -177,8 +198,9 @@ class BlockEndpoint:
                 args += ["--compress"]
             self._reader = self.t.popen(*args, stdin=subprocess.PIPE)
         p = self._reader
-        p.stdin.write("".join(f"{i}\n" for i in indices).encode())
-        p.stdin.flush()
+        with self._io:
+            p.stdin.write("".join(f"{i}\n" for i in indices).encode())
+            p.stdin.flush()
         for want in indices:
             index, length = FRAME.unpack(read_exact(p.stdout, FRAME.size))
             if index != want:
