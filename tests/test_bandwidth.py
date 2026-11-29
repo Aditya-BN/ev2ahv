@@ -142,7 +142,7 @@ class EnginePlanTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         old = live.DATA; live.DATA = tmp.name; self.addCleanup(setattr, live, "DATA", old)
         orig = live.everrun.discover
-        live.everrun.discover = lambda *_: {"name": "ev2ahv-src-x", "active_host": "10.0.0.1", "vcpus": 2, "memory_mib": 2048,
+        live.everrun.discover = lambda *_, **__: {"name": "ev2ahv-src-x", "active_host": "10.0.0.1", "vcpus": 2, "memory_mib": 2048,
             "firmware": "bios", "disks": [{"dev": "vda", "path": "/mnt/x/a.img", "guest_bytes": 1 << 30}], "nics": []}
         self.addCleanup(setattr, live.everrun, "discover", orig)
         plan = {"id": "p1", "name": "n", "vm_settings": {}, "prep": {"mode": "manual"}, "network_map": [], **(plan_extra or {})}
