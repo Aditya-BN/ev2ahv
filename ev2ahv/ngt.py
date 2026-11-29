@@ -26,7 +26,9 @@ $cd = Get-Volume | Where-Object { $_.DriveType -eq 'CD-ROM' -and $_.DriveLetter 
 if (-not $cd) { Write-Output 'NGT ISO (label NUTANIX_TOOLS) not found in the guest'; exit 3 }
 $setup = "$($cd.DriveLetter):\setup.exe"
 if (-not (Test-Path -LiteralPath $setup)) { Write-Output 'no setup.exe on the NGT ISO'; exit 5 }
-$p = Start-Process -FilePath $setup -ArgumentList '/quiet', 'ACCEPTEULA=yes', '/norestart' -Wait -PassThru
+$p = Start-Process -FilePath $setup -ArgumentList '/quiet', 'ACCEPTEULA=yes', '/norestart' -PassThru
+# not -Wait: that also waits for the services setup leaves running (msiexec), and never returns
+if (-not $p.WaitForExit(1200000)) { Write-Output 'setup.exe did not finish in 20 minutes'; exit 6 }
 Write-Output "setup.exe exit $($p.ExitCode)"
 if ($p.ExitCode -in 0, 3010) { exit 0 } else { exit $p.ExitCode }
 """
