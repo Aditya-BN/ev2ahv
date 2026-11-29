@@ -553,6 +553,115 @@
                 }
             }
         },
+        "/api/v2/least-privilege": {
+            "get": {
+                "summary": "Least Privilege",
+                "description": "The exact sudoers allowlist and one-time node setup for a non-root everRun account (Environment details).",
+                "operationId": "least_privilege_api_v2_least_privilege_get",
+                "parameters": [
+                    {
+                        "name": "ssh_user",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "default": "ev2ahv",
+                            "title": "Ssh User"
+                        }
+                    },
+                    {
+                        "name": "storage_path",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "default": "/mnt/everrun",
+                            "title": "Storage Path"
+                        }
+                    },
+                    {
+                        "name": "ev2ahv_session",
+                        "in": "cookie",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Ev2Ahv Session"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful Response",
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v2/least-privilege/helper": {
+            "get": {
+                "summary": "Least Privilege Helper",
+                "operationId": "least_privilege_helper_api_v2_least_privilege_helper_get",
+                "parameters": [
+                    {
+                        "name": "ev2ahv_session",
+                        "in": "cookie",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Ev2Ahv Session"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful Response",
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v2/providers/{pid}": {
             "get": {
                 "summary": "Get Provider",
@@ -1606,6 +1715,86 @@
                 }
             }
         },
+        "/api/v2/plans/{pid}/report": {
+            "get": {
+                "summary": "Plan Report",
+                "description": "Migration report: format=html (printable), pdf (the same page with a Print / Save as PDF note; the appliance\nhas no PDF renderer) or csv (one row per VM). vm= limits it to one VM.",
+                "operationId": "plan_report_api_v2_plans__pid__report_get",
+                "parameters": [
+                    {
+                        "name": "pid",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string",
+                            "title": "Pid"
+                        }
+                    },
+                    {
+                        "name": "format",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "default": "html",
+                            "title": "Format"
+                        }
+                    },
+                    {
+                        "name": "vm",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Vm"
+                        }
+                    },
+                    {
+                        "name": "ev2ahv_session",
+                        "in": "cookie",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Ev2Ahv Session"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful Response",
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v2/plans/{pid}/vms/{vid}/log": {
             "get": {
                 "summary": "Vm Log",
@@ -1811,6 +2000,51 @@
                         }
                     }
                 },
+                "responses": {
+                    "200": {
+                        "description": "Successful Response",
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation Error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v2/notifications/test": {
+            "post": {
+                "summary": "Notifications Test",
+                "description": "Send one test message to every configured channel now (one attempt, no retry) and say what happened.",
+                "operationId": "notifications_test_api_v2_notifications_test_post",
+                "parameters": [
+                    {
+                        "name": "ev2ahv_session",
+                        "in": "cookie",
+                        "required": false,
+                        "schema": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ],
+                            "title": "Ev2Ahv Session"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "Successful Response",
@@ -2450,11 +2684,60 @@
                         ],
                         "title": "Last Resync Seconds"
                     },
+                    "final_verify": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Final Verify",
+                        "description": "final sync check mode used: full, sample, sample->full or none"
+                    },
+                    "final_verified_rounds": {
+                        "anyOf": [
+                            {
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Final Verified Rounds",
+                        "description": "verified passes of the final sync (0 = target not hashed in full)"
+                    },
+                    "final_sync_sent_bytes": {
+                        "anyOf": [
+                            {
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Final Sync Sent Bytes",
+                        "description": "bytes the final sync sent to the target"
+                    },
                     "verify": {
                         "additionalProperties": true,
                         "type": "object",
                         "title": "Verify",
                         "description": "power state and reachability seen by verify"
+                    },
+                    "ngt": {
+                        "anyOf": [
+                            {
+                                "additionalProperties": true,
+                                "type": "object"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Ngt",
+                        "description": "Install NGT result (status installed, already or failed; version; error). A failure is a warning, never a failed cutover"
                     }
                 },
                 "type": "object",
@@ -2659,6 +2942,17 @@
                             }
                         ],
                         "title": "Started At"
+                    },
+                    "started_by": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Started By"
                     },
                     "data_migrated_bytes": {
                         "type": "integer",
@@ -3182,6 +3476,16 @@
                         "type": "array",
                         "title": "Node Addresses"
                     },
+                    "ssh_user": {
+                        "type": "string",
+                        "title": "Ssh User",
+                        "default": "root"
+                    },
+                    "storage_path": {
+                        "type": "string",
+                        "title": "Storage Path",
+                        "default": "/mnt/everrun"
+                    },
                     "clusters": {
                         "items": {
                             "$ref": "#/components/schemas/Named"
@@ -3278,6 +3582,18 @@
                         "type": "array",
                         "title": "Node Addresses",
                         "description": "everRun node IPs for read-only disk access"
+                    },
+                    "ssh_user": {
+                        "type": "string",
+                        "title": "Ssh User",
+                        "description": "everRun host account for SSH. Anything but root is used with sudo -n and an exact command allowlist (docs/least-privilege.md)",
+                        "default": "root"
+                    },
+                    "storage_path": {
+                        "type": "string",
+                        "title": "Storage Path",
+                        "description": "everRun volume path on the nodes; the sudoers allowlist is limited to it",
+                        "default": "/mnt/everrun"
                     }
                 },
                 "type": "object",
@@ -3522,6 +3838,14 @@
                         "title": "Guest Address",
                         "description": "IP the server uses to reach the guest for automatic prep"
                     },
+                    "nic_subnets": {
+                        "additionalProperties": {
+                            "type": "string"
+                        },
+                        "type": "object",
+                        "title": "Nic Subnets",
+                        "description": "D29 per-NIC override: NIC index (0 = first NIC, as text) to target subnet name. A NIC without an entry uses the network mapping of its source network"
+                    },
                     "cbt": {
                         "type": "string",
                         "enum": [
@@ -3529,8 +3853,24 @@
                             "auto"
                         ],
                         "title": "Cbt",
-                        "description": "changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md)",
+                        "description": "changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md). Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed.",
                         "default": "off"
+                    },
+                    "cbt_confirmed": {
+                        "type": "boolean",
+                        "title": "Cbt Confirmed",
+                        "description": "must be true to switch cbt to auto: the operator has read the Stratus warning",
+                        "default": false
+                    },
+                    "source_mode": {
+                        "type": "string",
+                        "enum": [
+                            "direct",
+                            "snapshot_export"
+                        ],
+                        "title": "Source Mode",
+                        "description": "snapshot_export is a preview behind the appliance setting feature_snapshot_export (docs/snapshot-export.md)",
+                        "default": "direct"
                     },
                     "final_verify": {
                         "type": "string",
@@ -3563,6 +3903,18 @@
                             }
                         ],
                         "title": "Cbt"
+                    },
+                    "cbt_confirmed": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Cbt Confirmed",
+                        "description": "required (true) together with cbt=auto. Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed."
                     },
                     "final_verify": {
                         "anyOf": [

@@ -175,3 +175,33 @@ Thank you,
 - Verified from fetched pages: statements quoted in section 2 (via the fetch tool's extraction; 7.5.1.1 and 8.0.0.0 pages, 7.7 CLI page, 7.4.3.2 export page).
 - Search-summary only (not fetched directly): snapshot create page details, REST API page, lifecycle statements beyond the policy page.
 - Inferred: all of section 3 effects on everRun internals. Unknown: Stratus's actual stance on voiding support.
+
+
+## Status in ev2ahv (2026-11-29, branch adit/stratus; code and unit tests only, nothing run on a real everRun system)
+
+| Research item | What ev2ahv does now | State |
+|---|---|---|
+| (b) QEMU monitor (CBT) | Stays off by default. UI asks for confirmation with the text "Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed."; API needs `cbt_confirmed: true`; a warning event is logged when enabled; refused with the least-privilege account | Implemented, unit-tested |
+| (a)/(d) Root SSH and `/tmp` helper | Optional non-root account with `sudo -n` and an exact allowlist (`virsh -r` read-only, root-owned helper read-only on the volume path); setup text generated in the UI (Environment details, Least-privilege setup) and docs/least-privilege.md. Nothing is written on the node | Implemented, unit-tested; not lab-tested (T16) |
+| (c) Supported export path | Snapshot-export mode (docs/snapshot-export.md) behind a feature flag, default off; avcli over SSH. REST (8888) not used because snapshot coverage is unverified | Implemented with fake transports only; not lab-tested (T17). Snapshot creation converts RAW to QCOW2 irreversibly, so no snapshot was created |
+| Recommendation 2 (in-guest agent mode) | Not done (D25) | Open |
+| Questions / email | Ready to send below. No reply yet | Open |
+
+### Support email, ready to send (additions to section 5 for the new modes)
+
+Subject: Written confirmation request - supported ways to read VM data from everRun for a migration (Case/Contract: <ID>)
+
+Hello Stratus / Penguin Solutions Support,
+
+We are migrating everRun <version> virtual machines (<N> VMs, Windows/Linux, <FT/HA>) to Nutanix AHV with a tool that has three access modes. We would like your written position on each before we use them on production systems. Each mode is read-only on the everRun side unless stated.
+
+A. Non-root host account. A normal user on each node runs only these through `sudo -n`: `virsh -r list --all --name`, `virsh -r domstate <vm>`, `virsh -r dumpxml <vm>`, and a small root-owned script (installed under /usr/local/libexec) that opens the guests' volume files below /mnt/everrun read-only (O_DIRECT, hash and read) and refuses everything outside that path. Is this supported under our agreement? Does the script's I/O on a running FT/HA guest's volume files have any consistency or performance risk?
+
+B. Snapshot and export. For a VM that we are allowed to snapshot we plan `avcli vm-snapshot-create`, `avcli vm-snapshot-export --format vhdx --path <NFS share>` while the VM runs, and a second snapshot/export after shutting the VM down for the final copy; then `avcli vm-snapshot-delete` of our snapshots. Please confirm: (1) this is the supported way to get data out; (2) the exact create/delete syntax and consistency options in <release>; (3) that snapshot creation converts RAW volumes to QCOW2 irreversibly and what that does to performance and later operations; (4) that UEFI VMs cannot be snapshotted; (5) whether the REST API on port 8888 covers snapshot create, export and delete in 7.x and 8.x, and the role needed (avcli currently needs the password on its command line); (6) whether a failover during export only fails that export.
+
+C. QEMU monitor (optional, off by default). `virsh qemu-monitor-command` to add and remove dirty bitmaps and start a temporary NBD export, to speed up repeated copies. Your documentation says everRun users should make no changes to the QEMU virtualization engine. Do you advise against it, and does using it affect support eligibility or FT sync, failover or snapshots? Unless you agree in writing, we keep it disabled.
+
+Please answer in writing so we can attach it to our change record. We can send the exact commands and logs.
+
+Thank you,
+<Name, company, contract number, phone>

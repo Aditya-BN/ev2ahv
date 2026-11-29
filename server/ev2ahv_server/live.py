@@ -15,8 +15,10 @@ import glob, json, logging, os, re, shlex, subprocess, sys, threading, time
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ev2ahv import credentials, everrun, everrun_api, plan as planlib  # noqa: E402
+from ev2ahv import credentials, everrun, everrun_api, leastpriv, plan as planlib  # noqa: E402
 from ev2ahv.prism import Prism  # noqa: E402
+from .nicmap import NicMapError, resolve_nic_subnets  # noqa: E402
+from . import notify  # noqa: E402
 
 DATA = os.path.expanduser("~/.local/share/ev2ahv/ui")
 SECRETS = os.path.expanduser("~/.config/ev2ahv/ui-secrets")
@@ -46,9 +48,12 @@ class LiveError(Exception):
     pass
 
 
-def _ssh(node, cmd):
-    t = everrun.SshTransport(node, "root", os.path.join(everrun.CONFIG, "id_ed25519"),
-                             known_hosts=os.path.join(everrun.CONFIG, "known_hosts"))
+def _node(node, ssh_user="root", storage_path=everrun.DEFAULT_STORAGE):
+    return everrun.node_transport(node, ssh_user or "root", None, storage_path or everrun.DEFAULT_STORAGE)
+
+
+def _ssh(node, cmd, ssh_user="root", storage_path=everrun.DEFAULT_STORAGE):
+    t = _node(node, ssh_user, storage_path)
     try:
         return t.run(cmd)
     finally:
@@ -90,15 +95,27 @@ def probe(body):
             raise LiveError(f"{d} is not a directory on the ev2ahv server")
         return {"version": "plan files"}
     errs = []
+    user = getattr(body, "ssh_user", "root") or "root"
+    sp = getattr(body, "storage_path", everrun.DEFAULT_STORAGE)
+    if user != "root":
+        try:
+            leastpriv.check_inputs(user, sp)
+        except ValueError as e:
+            raise LiveError(str(e))
     for n in body.node_addresses:
         try:
-            _ssh(n, "virsh -r list --all --name >/dev/null")
+            t = _node(n, user, sp)
+            t.run(everrun.virsh_ro(t, "list", "--all", "--name") + " >/dev/null")
+            if user != "root":
+                t.caps()   # the root-owned helper from the Least-privilege setup must be installed
         except Exception as e:
             errs.append(f"{n}: {e}")
     if errs:
         raise LiveError("everRun node(s) not reachable over SSH with the ev2ahv key: " + "; ".join(errs)
-                        + ". Add the key shown on the Health page (Appliance SSH key) to root's authorized_keys on "
-                        "every node; see docs/appliance.md, Authorize the appliance SSH key")
+                        + (f". Run the Least-privilege setup (Environment details) on every node for {user}; see docs/least-privilege.md"
+                           if user != "root" else
+                           ". Add the key shown on the Health page (Appliance SSH key) to root's authorized_keys on "
+                           "every node; see docs/appliance.md, Authorize the appliance SSH key"))
     return {"version": "everRun"}
 
 
@@ -136,26 +153,26 @@ def refresh(doc, secret, settings=None):
     elif t == "plans":
         doc["workloads"] = _plan_file_workloads(os.path.expanduser(doc["address"]), settings)
     else:
-        doc["workloads"] = _everrun_workloads(doc["node_addresses"], settings)
+        doc["workloads"] = _everrun_workloads(doc["node_addresses"], settings, doc.get("ssh_user", "root"),
+                                              doc.get("storage_path", everrun.DEFAULT_STORAGE))
         _fill_availability(doc, secret, settings=settings)
     doc["vm_count"] = len(doc.get("workloads", [])) if t != "aos" else doc["vm_count"]
     doc["status"], doc["error"], doc["last_refreshed"] = "Connected", None, time.time()
     return doc
 
 
-def _everrun_workloads(nodes, settings=None):
+def _everrun_workloads(nodes, settings=None, ssh_user="root", storage_path=everrun.DEFAULT_STORAGE):
     states = {}
     for n in nodes:
-        out = _ssh(n, "for d in $(virsh -r list --all --name); do echo \"$d $(virsh -r domstate $d | head -1)\"; done")
-        for line in out.splitlines():
-            if line.strip():
-                name, state = line.split(" ", 1)
-                states.setdefault(name, {})[n] = state.strip()
+        t = _node(n, ssh_user, storage_path)
+        for name in everrun.list_domains(t):
+            states.setdefault(name.strip(), {})[n] = everrun.domain_state(t, name.strip())
     out = []
     for name, st in sorted(states.items()):
         running = [n for n, s in st.items() if s == "running"]
         host = running[0] if running else next(iter(st))
-        xml = _ssh(host, f"virsh -r dumpxml {shlex.quote(name)}")
+        ht = _node(host, ssh_user, storage_path)
+        xml = ht.run(everrun.virsh_ro(ht, "dumpxml", name))
         info = everrun.parse_domain(xml)
         windows = "<hyperv" in xml
         warn = []
@@ -168,7 +185,7 @@ def _everrun_workloads(nodes, settings=None):
         size = 0
         for d in info["disks"]:
             try:
-                size += int(_ssh(host, f"stat -c %s {shlex.quote(d['path'])}").strip()) - everrun.TRAILER_BYTES
+                size += everrun.file_size(ht, d["path"]) - everrun.TRAILER_BYTES
             except Exception:
                 pass
         out.append({"id": name, "name": name, "os_type": "windows" if windows else "linux",
@@ -176,7 +193,8 @@ def _everrun_workloads(nodes, settings=None):
                     "availability": "",   # filled from the everRun web API by _fill_availability
                     "active_node": host, "vcpus": info["vcpus"], "memory_mib": info["memory_mib"],
                     "firmware": info["firmware"], "disks": len(info["disks"]), "total_bytes": size,
-                    "nics": [{"network": "sharednetwork", "mac": n["mac"], "ip": None} for n in info["nics"]],
+                    "nics": [{"network": n.get("network") or "sharednetwork", "mac": n["mac"], "ip": None,
+                              "model": n.get("model")} for n in info["nics"]],
                     "warnings": warn})
     return out
 
@@ -265,7 +283,6 @@ def engine_plan(plan, vm, src, wl, secret, settings):
     vs = (plan.get("vm_settings") or {}).get(vm["id"]) or {}
     prep = plan["prep"]
     nm = plan.get("network_map") or []
-    subnet = nm[0]["target_subnet"] if nm else None
     if src["type"] == "plans":
         p = planlib.load(wl["_file"])
         if (settings.get("writer") or DEFAULT_WRITER).get("local"):
@@ -274,22 +291,35 @@ def engine_plan(plan, vm, src, wl, secret, settings):
         if not name_allowed(vm["name"], settings):
             raise LiveError(f"Name guard: only {guard_prefix(settings)}* source VMs can be migrated. "
                             "Change it in Appliance Settings")
-        info = everrun.discover(vm["name"], src["node_addresses"])
-        p = everrun.build_plan(info, vs.get("target_name") or vm["name"], subnet or "VLAN136", "avcli",
+        info = everrun.discover(vm["name"], src["node_addresses"], ssh_user=src.get("ssh_user", "root"),
+                                storage_path=src.get("storage_path", everrun.DEFAULT_STORAGE))
+        p = everrun.build_plan(info, vs.get("target_name") or vm["name"], None, "avcli",
                                writer=settings.get("writer") or DEFAULT_WRITER, disk_bus=vs.get("disk_bus") or "scsi",
-                               plan_name=f"ui-{plan['name']}-{vm['name']}")
+                               plan_name=f"ui-{plan['name']}-{vm['name']}", ssh_user=src.get("ssh_user", "root"),
+                               storage_path=src.get("storage_path", everrun.DEFAULT_STORAGE))
         # everRun web API (no Java); the password reaches the command only through EV2AHV_EVERRUN_PASS
         api = (f"{shlex.quote(sys.executable)} -I {shlex.quote(os.path.join(ROOT, 'ev2ahv', 'everrun_api.py'))} "
                f"--host {shlex.quote(src['address'])} --user {shlex.quote(src['username'])}")
         q = shlex.quote(vm["name"])
         p["source"]["power"].update(status=f"{api} status {q}", stop=f"{api} stop {q}", start=f"{api} start {q}")
+    if vs.get("source_mode") == "snapshot_export" and src["type"] == "everrun":
+        if not settings.get("feature_snapshot_export"):
+            raise LiveError("Snapshot export is a preview feature that is off (Appliance Settings)")
+        ex = settings.get("snapshot_export") or {}
+        if not (ex.get("node_path") and ex.get("appliance_path")):
+            raise LiveError("Snapshot export needs the export share paths: settings snapshot_export.node_path (as the "
+                            "everRun node mounts it) and appliance_path (as this appliance mounts it)")
+        p["source"].update(type="snapshot_export", preview=True, vm=vm["name"], everrun_user=src["username"],
+                           export={"node_path": ex["node_path"], "appliance_path": ex["appliance_path"],
+                                   "format": ex.get("format", "vhdx")})
+        p["source"].pop("qemu_domain", None)
     t = p["target"]
     if vs.get("target_name"):
         t["vm_name"] = vs["target_name"]
     if plan.get("project") and plan["project"] != "None":
         t["project"] = plan["project"]
     tests = [m.get("test_subnet") for m in plan.get("network_map") or [] if m.get("test_subnet")]
-    if tests:   # D8d: test migration boots the clone here (new MACs)
+    if tests:   # D8d: test migration boots the clone here (new MACs); NICs without a test subnet of their own use this one
         t["test_subnet"] = tests[0]
     for k_ui, k_eng in (("vcpus", "cores"), ("memory_mib", "memory_mib"), ("firmware", "firmware"),
                         ("disk_bus", "disk_bus"), ("convert_to_scsi", "convert_to_scsi")):
@@ -299,15 +329,30 @@ def engine_plan(plan, vm, src, wl, secret, settings):
         t["sockets"] = 1
     if vs.get("final_verify") in ("full", "sample", "none"):
         p.setdefault("sync", {})["final_verify"] = vs["final_verify"]
-    if vs.get("cbt") == "auto" and p["source"].get("type") == "direct" and p["source"].get("qemu_domain"):
+    if vs.get("cbt") == "auto" and vs.get("cbt_confirmed") and p["source"].get("type") == "direct" \
+            and p["source"].get("qemu_domain") and p["source"].get("sudo") != "exact":
         p.setdefault("sync", {})["cbt"] = "auto"   # default stays off; the plan validator rejects auto elsewhere
     if plan.get("cluster"):
         t["cluster"] = plan["cluster"]
     if plan.get("container"):
         t["container"] = plan["container"]
-    for n in p.get("nics") or []:
-        if subnet:
-            n["subnet"] = subnet
+    nics = p.get("nics") or []
+    if nm or vs.get("nic_subnets") or src["type"] != "plans":   # a plan file with no mapping keeps its own subnets
+        # D29: plan files have no source network names; their NICs are matched by position only through overrides
+        try:
+            picks, warns = resolve_nic_subnets([{"network": n.get("source_network"), "mac": n.get("mac")} for n in nics],
+                                               nm, vs.get("nic_subnets"))
+        except NicMapError as e:
+            raise LiveError(str(e))
+        for w in warns:
+            log.warning("%s: %s", vm["name"], w)
+        for n, (sub, test_sub) in zip(nics, picks):
+            n["subnet"] = sub
+            if test_sub:
+                n["test_subnet"] = test_sub
+            else:
+                n.pop("test_subnet", None)
+    for n in nics:
         # D23: a NIC without a known MAC (plan-file sources) cannot keep one, whatever the wizard says
         n["keep_mac"] = bool(prep.get("retain_mac", True)) and bool(n.get("mac"))
     if src["type"] == "plans" and not p.get("guest"):
@@ -375,6 +420,14 @@ def cutover_summary(r, now=None):
     n = r.get("ngt")
     if n:
         out["ngt"] = {k: n[k] for k in ("status", "version", "error") if n.get(k) is not None}
+    if t.get("final_verify") in ("full", "sample", "none"):
+        out["final_verify"] = t["final_verify"]
+    fs = [d for d in (r.get("final_sync") or {}).values() if isinstance(d, dict)]
+    if fs:   # per disk: bytes sent, verified passes, and how the target was checked (sample->full if the sample differed)
+        out["final_sync_sent_bytes"] = sum(int(d.get("sent_bytes") or 0) for d in fs)
+        out["final_verified_rounds"] = min(int(d.get("verified_rounds") or 0) for d in fs)
+        out["final_verify"] = next((d["final_verify"] for d in fs if d.get("final_verify") == "sample->full"),
+                                   fs[0].get("final_verify") or out.get("final_verify"))
     return out
 
 
@@ -402,6 +455,10 @@ class Live:
 
     def settings(self):
         return self.store.get("settings", "settings") or {}
+
+    def _status(self, plan, vm):
+        p = self.store.get("plan", plan["id"]) or {}
+        return next((v["status"] for v in p.get("vms", []) if v["id"] == vm["id"]), None)
 
     # -- helpers to read-modify-write one VM under the lock
     def _update(self, pid, vid, fn):
@@ -510,12 +567,23 @@ class Live:
                 return
             if error:
                 self.store.event("error", f"{job['action']} failed: {error}", plan=plan["name"], vm=vm["name"])
+                notify.emit(self.store, "failed", plan["name"], vm["name"], f"{job['action']}: {error}")
                 self._update(plan["id"], vm["id"],
                              lambda p, v: v.update(fail_from=v["status"], status="Failed", error=f"{job['action']}: {error}",
                                                   phase=None, stage=None))
             else:
                 self.store.event("info", f"{' + '.join(ran)} finished", plan=plan["name"], vm=vm["name"])
-                self._update(plan["id"], vm["id"], lambda p, v: (on_done(p, v, result), v.update(phase=None, stage=None)))
+                prev = []
+
+                def done(p, v):
+                    prev.append(v.get("status"))
+                    on_done(p, v, result)
+                    v.update(phase=None, stage=None)
+                self._update(plan["id"], vm["id"], done)
+                kind = {("Seeding", "Ready to Cutover"): "ready", ("Cutover in Progress", "Completed"): "cutover",
+                        ("Rolling Back", "Ready to Cutover"): "rollback"}.get((prev[0] if prev else None, self._status(plan, vm)))
+                if kind:
+                    notify.emit(self.store, kind, plan["name"], vm["name"])
 
         threading.Thread(target=run, daemon=True, name=f"job-{vm['name']}").start()
 

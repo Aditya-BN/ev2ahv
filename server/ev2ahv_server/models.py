@@ -50,6 +50,8 @@ class ProviderIn(BaseModel):
     password: Optional[str] = Field(None, description="write-only")
     api_key: Optional[str] = Field(None, description="write-only, Prism Central only")
     node_addresses: List[str] = Field(default_factory=list, description="everRun node IPs for read-only disk access")
+    ssh_user: str = Field("root", description="everRun host account for SSH. Anything but root is used with sudo -n and an exact command allowlist (docs/least-privilege.md)")
+    storage_path: str = Field("/mnt/everrun", description="everRun volume path on the nodes; the sudoers allowlist is limited to it")
 
 
 class Provider(BaseModel):
@@ -66,6 +68,8 @@ class Provider(BaseModel):
     last_refreshed: Optional[float] = None
     version: Optional[str] = None
     node_addresses: List[str] = Field(default_factory=list)
+    ssh_user: str = "root"
+    storage_path: str = "/mnt/everrun"
     clusters: List[Named] = Field(default_factory=list)
     containers: List[Named] = Field(default_factory=list)
     subnets: List[Subnet] = Field(default_factory=list)
@@ -76,6 +80,7 @@ class Nic(BaseModel):
     network: str
     mac: str
     ip: Optional[str] = None
+    model: Optional[str] = Field(None, description="source NIC model (virtio, e1000, ...)")
 
 
 class Workload(BaseModel):
@@ -116,6 +121,10 @@ class Prep(BaseModel):
     virtio_source: Optional[str] = Field(None, description="ISO path on the server, or a share the guest can reach")
 
 
+CBT_WARNING = ("Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. "
+               "Keep off unless Stratus has agreed.")
+
+
 class VmSettings(BaseModel):
     target_name: Optional[str] = None
     vcpus: Optional[int] = None
@@ -125,12 +134,16 @@ class VmSettings(BaseModel):
     firmware: Optional[Literal["bios", "uefi"]] = None
     timezone: Optional[str] = None
     guest_address: Optional[str] = Field(None, description="IP the server uses to reach the guest for automatic prep")
-    cbt: Literal["off", "auto"] = Field("off", description="changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md)")
+    nic_subnets: Dict[str, str] = Field(default_factory=dict, description="D29 per-NIC override: NIC index (0 = first NIC, as text) to target subnet name. A NIC without an entry uses the network mapping of its source network")
+    cbt: Literal["off", "auto"] = Field("off", description="changed-block tracking for resyncs (experimental, everRun direct sources only; docs/cbt.md). " + CBT_WARNING)
+    cbt_confirmed: bool = Field(False, description="must be true to switch cbt to auto: the operator has read the Stratus warning")
+    source_mode: Literal["direct", "snapshot_export"] = Field("direct", description="snapshot_export is a preview behind the appliance setting feature_snapshot_export (docs/snapshot-export.md)")
     final_verify: Literal["full", "sample", "none"] = Field("full", description="how the final sync checks the target after its source pass: full (hash the target too, default), sample (compare a random 1 percent), none (trust the recorded digests); docs/cbt.md")
 
 
 class VmSettingsPatch(BaseModel):
     cbt: Optional[Literal["off", "auto"]] = None
+    cbt_confirmed: Optional[bool] = Field(None, description="required (true) together with cbt=auto. " + CBT_WARNING)
     final_verify: Optional[Literal["full", "sample", "none"]] = None
 
 
@@ -180,6 +193,9 @@ class CutoverResult(BaseModel):
     image_upload_seconds: Optional[float] = None
     conversion_seconds: Optional[float] = None
     last_resync_seconds: Optional[float] = None
+    final_verify: Optional[str] = Field(None, description="final sync check mode used: full, sample, sample->full or none")
+    final_verified_rounds: Optional[int] = Field(None, description="verified passes of the final sync (0 = target not hashed in full)")
+    final_sync_sent_bytes: Optional[int] = Field(None, description="bytes the final sync sent to the target")
     verify: Dict[str, object] = Field(default_factory=dict, description="power state and reachability seen by verify")
     ngt: Optional[Dict[str, object]] = Field(None, description="Install NGT result (status installed, already or failed; version; error). A failure is a warning, never a failed cutover")
 
@@ -238,6 +254,7 @@ class Plan(BaseModel):
     schedule: Schedule = Field(default_factory=Schedule)
     status: PlanStatus = "Not Started"
     started_at: Optional[float] = None
+    started_by: Optional[str] = None
     data_migrated_bytes: int = 0
     counts: VmCounts = Field(default_factory=VmCounts)
     vms: List[PlanVm] = Field(default_factory=list)

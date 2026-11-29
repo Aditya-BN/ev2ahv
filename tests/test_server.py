@@ -111,12 +111,13 @@ class CbtSettingTest(unittest.TestCase):
         import tempfile
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         old = live.DATA; live.DATA = tmp.name; self.addCleanup(setattr, live, "DATA", old)
-        orig = live.everrun.discover; live.everrun.discover = lambda *_: dict(self.INFO)
+        orig = live.everrun.discover; live.everrun.discover = lambda *_, **__: dict(self.INFO)
         self.addCleanup(setattr, live.everrun, "discover", orig)
-        vs = {} if cbt is None else {"cbt": cbt}
+        vs = {} if cbt is None else {"cbt": cbt, "cbt_confirmed": cbt == "auto"}
         if final_verify:
             vs["final_verify"] = final_verify
-        plan = {"id": "p1", "name": "n", "vm_settings": {"v": vs}, "prep": {"mode": "manual"}, "network_map": []}
+        plan = {"id": "p1", "name": "n", "vm_settings": {"v": vs}, "prep": {"mode": "manual"},
+                "network_map": [{"source_network": "br0", "target_subnet": "S1"}]}
         src = {"type": "everrun", "node_addresses": ["10.0.0.1"], "address": "10.0.0.9", "username": "u"}
         wl = {"os_type": "linux", "nics": []}
         path = live.engine_plan(plan, {"id": "v", "name": "ev2ahv-src-x"}, src, wl, lambda k: None, {})

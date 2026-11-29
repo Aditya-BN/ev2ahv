@@ -169,6 +169,7 @@ Without tracking, every resync hashes every allocated chunk of every disk on the
 - It only accelerates resyncs. The final sync does not use it.
 - It adds a bitmap to the running guest's QEMU, in memory only. Nothing is written to the guest's disks. After the migration the bitmaps are removed.
 - The bitmap is lost when QEMU restarts or an FT guest fails over. ev2ahv notices, does one full pass, starts tracking again, and the resync after that is a dirty-only pass again. We tested this with a real FT failover.
+- **Warning shown in the console: "Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed."** You must confirm it in a dialog before the setting turns on (the API needs `cbt_confirmed: true`), and an event is logged when it is enabled. It also does not work with the least-privilege account (3.4).
 - It works by sending QEMU monitor commands to the guest. Stratus's public documentation says everRun users should make no changes to the QEMU virtualization engine, and we have not asked Stratus whether this use is acceptable. Treat it as experimental and as outside what Stratus documents; get Stratus's agreement before you enable it on a production guest. Chapter 9 has measured gains.
 
 ## 2.6 Failure handling and resume
@@ -246,12 +247,14 @@ Automatic preparation of Windows guests uses WinRM on port 5985 with NTLM authen
 |---|---|---|
 | Prism Central API key, or a user name and password | Prism Central | Everything on the Nutanix side. Prefer an API key; a password account can also sign in to the Prism UI |
 | everRun administrator | everRun portal | Inventory, and stopping and starting guests |
-| Root SSH on both everRun nodes | The appliance's own key | Reading guest disk files, `virsh -r`, change tracking |
+| SSH on both everRun nodes | The appliance's own key. Root, or a normal account with a short sudo allowlist (below) | Reading guest disk files and `virsh -r`. Change tracking needs root |
 | Guest administrator (Windows) or root (Linux) | Each guest | Automatic preparation only. Not needed for manual preparation |
 | Local console accounts | The appliance | The `nutanix` web account and the `admin` shell account, both with a forced password change |
 
 <div class="callout warn" markdown="1"><b>Permissions we did not narrow</b><br>
 We tested with administrator-level Prism and everRun accounts. We have not tried a reduced Prism role, so we cannot tell you the smallest set of permissions that works. If your policy requires least privilege, build the role by testing a throw-away plan against a test VM, and expect to add what the errors name. The root SSH requirement on the everRun nodes is inherent: the guests' disk files are only readable by root. Stratus documents root SSH to the nodes for its own procedures, but recommends a non-root account for third-party tools and warns that such tools can destabilize a node. Running ev2ahv's helper as root may fall outside your Stratus support terms; ask Stratus before you start.</div>
+
+**Least-privilege everRun account.** Instead of root you can use a normal account. It may run only `virsh -r list/domstate/dumpxml` and ev2ahv's read-only helper on files under the everRun volume path, all through `sudo -n` with an exact command list; nothing is written on the node. Open the everRun environment's details, **Least-privilege setup**, enter the account name and run the generated commands once as root on each node. Then set **Node SSH user** on the environment. Details and limits: docs/least-privilege.md. This option is new and has not yet been run on a real everRun node.
 
 ## 3.5 Before you start
 
@@ -259,6 +262,10 @@ We tested with administrator-level Prism and everRun accounts. We have not tried
 - The guest must run on exactly one node. For FT guests, the second node holds the paused partner.
 - Give the target a free IP and, if you keep the source's address, accept that the source and the AHV copy must never run at the same time (section 8.5).
 - Decide the target storage container and the destination subnet for each source network, and collect the virtio-win ISO if you migrate Windows guests (7.3).
+
+## 3.6 Snapshot-export source mode (preview)
+
+A second way to get data out of everRun, using only Stratus-documented steps: an everRun snapshot, then export to a share (`vm-snapshot-export`), then ev2ahv reads the exported VHD/VHDX. It is **off by default, a preview, and not yet tested on a real everRun system**. The cost is downtime: resyncs are not possible from a snapshot, so cutover shuts the VM down and takes a second, full export, about as long as copying every disk once. Creating an everRun snapshot also converts the VM's RAW disks to QCOW2 for good, and UEFI VMs cannot be snapshotted. Read docs/snapshot-export.md before enabling it.
 
 # 4. Deploying the appliance
 
@@ -380,6 +387,7 @@ An environment is a system ev2ahv talks to. You need one source (everRun) and on
 | Environment name | A display name |
 | everRun system IP | The management address of the pair (the address you open the everRun portal on) |
 | User name and password | An everRun administrator. Used for the web API: inventory, stop, start |
+| Node SSH user | `root` (default) or a least-privilege account (3.4) |
 | Node addresses | The addresses of both everRun nodes, separated by commas or spaces. These are used for SSH |
 
 Validation checks the web API login, then runs `virsh -r list` on each node with the appliance's key. If a node refuses the key, the error names the node and points to the Health page.
@@ -424,11 +432,16 @@ A migration plan names a source, a target, a set of VMs, how their networks map,
 
 ![Network mapping step](img/wizard-step3-network.png)
 
+![Per-NIC override in VM settings](img/wizard-step5-nic-override.png)
+
 For each source network, choose the target subnet. Subnets show their type, VLAN or overlay (with the VPC name).
 
 - Attaching a VM to an overlay (VPC) subnet works. Keeping the source IP address on an overlay subnet needs an address reservation in the VPC, which ev2ahv does not make.
-- **In this version, every NIC of a VM is attached to the first subnet you map.** A VM with NICs on two different source networks ends up with both NICs on the same target subnet. Fix the second NIC after cutover, or do not migrate such VMs with this version.
-- **Test network (optional).** Tick this to name an isolated subnet for test migrations (8.4). It should be non-routable and separate from your production network, because the test VM is a copy of the source with a different MAC address and the same guest IP configuration.
+- **Each NIC gets its own subnet.** ev2ahv records every source NIC (MAC address, source network, model). A NIC goes to the subnet you mapped for its source network, so a VM with NICs on two source networks ends up on two target subnets. NIC order, MAC addresses (when "Retain MAC addresses" is on) and the model are kept. The model is VirtIO, or E1000 if the source NIC is e1000; other models become VirtIO.
+- **Override one NIC.** In step 5 (VM settings), the **Network adapters** table lists every NIC of every VM. Choose a subnet there to override the mapping for that one NIC.
+- **Every NIC must be mapped.** If a NIC has no subnet, from the mapping or an override, the plan does not start and the message names the NIC. The prep-check also shows a "Network mapping" line per VM.
+- **Plans saved before this version** with a single mapping still put all NICs on that subnet, and the prep-check shows a warning. Map each network again to fix it.
+- **Test network (optional).** Tick this to name an isolated subnet for test migrations (8.4). You choose a test subnet per source network, so each NIC of the test VM goes to its own test subnet. A NIC whose network has no test subnet uses the first test subnet you chose. It should be non-routable and separate from your production network, because the test VM is a copy of the source with a different MAC address and the same guest IP configuration.
 
 ## 6.3 VM settings
 
@@ -441,7 +454,7 @@ For each source network, choose the target subnet. Subnets show their type, VLAN
 | Firmware | As the source | BIOS or UEFI. Prep-check fails if it does not match the guest |
 | Timezone | Same as source | |
 | Guest IP | The VM's first reported IP, if any | The address the appliance uses to reach the guest for automatic preparation and for the check after cutover |
-| Changed-block tracking | Off | Experimental, everRun FT/HA direct sources only (2.5) |
+| Changed-block tracking | Off | Experimental, everRun FT/HA direct sources only (2.5). Asks you to confirm: "Uses QEMU monitor commands on everRun nodes, which Stratus documentation advises against. Keep off unless Stratus has agreed." |
 | Final sync check | Full | Full, Sample or None (2.4) |
 
 The target keeps the source VM's MAC addresses (the Retain MAC option in step 4). With Retain IP, static addresses are saved in the guest and re-applied on AHV.
@@ -507,7 +520,7 @@ In the wizard, automatic mode shows the Windows and Linux credential forms. The 
 
 Both scripts have a read-only check mode (no flag on Linux, `-Mode Check` on Windows) and are safe to run twice. The modes that change things accept `--dry-run` (Linux) or `-DryRun` (Windows), which prints what would change.
 
-**After cutover (cleanup).** On the migrated VM on AHV, run `prep-linux.sh --cleanup` or `prep-windows.ps1 -Mode Cleanup`. It removes Stratus guest software (Linux packages matched by name, with system packages protected; the Stratus agent on Windows), removes ghost NICs on Windows, and can install Nutanix Guest Tools with `-InstallNgt` when the NGT ISO is attached. **The console does not run cleanup for you in this version**; download the script from the plan and run it on the new VM.
+**After cutover (cleanup).** On the migrated VM on AHV, run `prep-linux.sh --cleanup` or `prep-windows.ps1 -Mode Cleanup`. It removes Stratus guest software (Linux packages matched by name, with system packages protected; the Stratus agent on Windows), removes ghost NICs on Windows. Installing Nutanix Guest Tools is a separate option (Install NGT) that the cutover handles for you. **The console does not run cleanup for you in this version**; download the script from the plan and run it on the new VM.
 
 ## 7.3 The VirtIO driver source
 
@@ -891,9 +904,23 @@ Logs from the appliance are in UTC; the console converts to its timezone setting
 
 Choose **Support bundle** in the left rail (admins; contents and redaction in 10.4). Send it with a description of what you did and the time in UTC.
 
+## 11.5a Migration report
+
+Open a plan that has started and choose **Download report**, or use the same button on a completed VM in the migration progress view. The report is a clean page you can hand to the customer. It shows:
+
+- the plan summary: source and target environments, who created and started the plan, schedule and settings;
+- for each VM: a timeline (seed, each resync, cutover, rollback), data copied and sent, downtime, the final sync and how it was verified, the prep-check results, the power and IP check after cutover, and the target VM;
+- the audit trail and the appliance version.
+
+Formats: **HTML** (opens in a new tab; use its **Print / Save as PDF** button), **Print / Save as PDF** (the same page; the appliance cannot make PDF files itself, so your browser does it), and **CSV** (one row per VM). Passwords and tokens are removed, the same way as in the support bundle. The times use the timezone in Appliance Settings.
+
+## 11.5b Notifications
+
+In **Appliance Settings**, **Notifications**, turn on notifications and fill in an SMTP server (host, port, encryption, user, password, from, to) and/or a webhook URL. Pick the events: VM Ready to Cutover, VM Failed, Cutover completed, Rollback completed. Use **Send test** to check the settings. The password and the webhook URL are stored encrypted and are never shown again. The webhook receives a JSON POST with `event`, `plan`, `vm`, `detail`, `time` and `text`. If sending fails, the appliance retries a few times (after 5 s, 30 s and 2 min) in the background; migrations never wait for it. If it gives up, an event appears in the Events list.
+
 ## 11.6 Monitoring
 
-The appliance exports no metrics and sends no email, SNMP trap or webhook when a VM fails. Options today:
+Failures can be sent by email or webhook (see 11.5b). The appliance exports no metrics and sends no SNMP trap. Options today:
 
 - Watch the dashboard counts and the Events page.
 - Poll the REST API (Appendix A) from your own monitoring: `GET /api/v2/plans` returns each VM's state, error and check results, and `GET /api/v2/events` returns warnings and errors. Both need a session cookie.
@@ -1104,7 +1131,7 @@ The environment passwords and API keys are accepted on create and update and nev
 | Retain static IP | `prep.retain_ip` | on | Save IP configuration and re-apply it on AHV |
 | Retain MAC | `prep.retain_mac` | on | Keep the source MACs. A NIC without a known MAC cannot keep one |
 | Uninstall guest tools | `prep.uninstall_guest_tools` | on | Remove Stratus software at cleanup |
-| Install NGT | `prep.install_ngt` | off | Install Nutanix Guest Tools at cleanup (Windows, ISO attached) |
+| Install NGT | `prep.install_ngt` | off | After a verified cutover, install Nutanix Guest Tools in the new VM (Linux over SSH, Windows over WinRM). See "Install NGT" below |
 | Bypass guest operations | `prep.bypass_guest_ops` | off | Skip preparation and its checks |
 | VirtIO driver source | `prep.virtio_source` | none | Path of the virtio-win ISO on the appliance |
 | Target name | `vm_settings.<vm>.target_name` | Source name | |
@@ -1148,3 +1175,16 @@ Other tools on the appliance:
 | `sudo ev2ahv-upgrade apply`, `rollback`, `status`, `prune` | Upgrade tool (11.1) |
 | `systemctl status ev2ahv` | Application service |
 
+
+
+### Install NGT
+
+Turn on **Install NGT** in the wizard and, after the cutover has verified the new VM, ev2ahv installs Nutanix Guest Tools (NGT) in it:
+
+1. Prism puts the NGT ISO into an empty CD-ROM of the VM. ev2ahv creates the VM with an empty CD-ROM for this, because AHV cannot add a CD-ROM to a running VM.
+2. ev2ahv runs the installer from that ISO inside the guest: over SSH for Linux (the installer takes about 2 to 3 minutes), over WinRM for Windows (silent setup).
+3. It waits until Prism shows NGT as installed and communicating, then ejects the ISO.
+
+What you need: the guest address and the same guest login you use for preparation (Linux: root or the SSH key, Windows: the administrator password), and the cluster must be able to reach the guest so NGT can report back. The Linux installer takes packages from the ISO but may also try the distribution's repositories, so it is slower when the guest has no internet.
+
+If the install does not work, the cutover still counts as successful. The plan shows a warning and the result lists `ngt: failed` with the reason, and you can install NGT by hand later. With Bypass guest operations or no guest address, the step is skipped with a warning.
