@@ -251,8 +251,6 @@ class GuestPrep:
             a = ["-Mode", {"check": "Check", "prep": "Prep", "cleanup": "Cleanup"}[mode], "-Bus", self.p["target"]["disk_bus"]]
             if virtio_path:
                 a += ["-VirtioPath", virtio_path]
-            if mode == "cleanup" and self.g.get("ngt"):
-                a.append("-InstallNgt")
             return a
         return {"check": [], "prep": ["--apply"], "cleanup": ["--cleanup"]}[mode]
 
@@ -328,8 +326,7 @@ class GuestPrep:
         if self.os == "windows":
             where, result = r"C:\ev2ahv", r"C:\ev2ahv\prep.json" if mode == "prep" else r"C:\ev2ahv\cleanup.json"
             run = (f"powershell -ExecutionPolicy Bypass -File C:\\ev2ahv\\{name} -Mode {'Prep' if mode == 'prep' else 'Cleanup'} -Bus {bus}"
-                   + (" -VirtioPath <folder or share with the VirtIO drivers, e.g. D:\\ or \\\\server\\virtio>" if mode == "prep" else "")
-                   + (" -InstallNgt" if mode == "cleanup" and self.g.get("ngt") else ""))
+                   + (" -VirtioPath <folder or share with the VirtIO drivers, e.g. D:\\ or \\\\server\\virtio>" if mode == "prep" else ""))
             shell = "an elevated PowerShell"
         else:
             where, result = "/root/ev2ahv", "/root/ev2ahv/prep.json" if mode == "prep" else "/root/ev2ahv/cleanup.json"

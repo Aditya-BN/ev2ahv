@@ -2,14 +2,14 @@
 The source is only ever read, stopped and started. It is never modified or deleted."""
 import base64, copy, fcntl, logging, os, re, shlex, socket, subprocess, time
 
-from . import builder, cbt, engine, guest as guestlib, target as tgt
+from . import builder, cbt, engine, guest as guestlib, ngt as ngtlib, target as tgt
 from .readers import make_reader
 from .state import State
 from .transport import BlockdTransport, BlockEndpoint, LocalTransport, SshTransport
 
 log = logging.getLogger("ev2ahv.workflow")
 DATA_DIR = os.path.expanduser(os.environ.get("EV2AHV_DATA", "~/.local/share/ev2ahv"))
-STEPS = ("stopped", "synced", "quiesced", "created", "powered", "verified", "converted")
+STEPS = ("stopped", "synced", "quiesced", "created", "powered", "verified", "converted", "ngt")
 
 
 def plan_dir(name):
@@ -570,8 +570,29 @@ class Migration:
                 self.state.set("conversion", {"result": "direct SCSI", "reason": "vioscsi was boot-ready, no conversion needed",
                                               "disks": len(self._bus_disks(vm_id, "SCSI"))})
             self.mark("converted")
+        if not self.step_done("ngt"):
+            if self.p.get("guest", {}).get("ngt"):
+                self.state.set("ngt", self.install_ngt(vm_id))
+            self.mark("ngt")
         return {"vm": vm_id, "timings": self.state.get("timings"), "verify": self.state.get("verify"),
-                "conversion": self.state.get("conversion")}
+                "conversion": self.state.get("conversion"), "ngt": self.state.get("ngt")}
+
+    def install_ngt(self, vm_id):
+        """D26: NGT after a verified cutover. Never raises: a failure is a warning event and a status in the result."""
+        g = self.p.get("guest") or {}
+        try:
+            if not (g.get("address") or (self.p.get("verify") or {}).get("ip")):
+                raise RuntimeError("no guest address, so the NGT installer cannot run in the guest")
+            access = self.guest().access(target=True)
+            r = ngtlib.install(self.prism, vm_id, g.get("os"), access)
+        except Exception as e:
+            r = {"status": "failed", "os": g.get("os"), "error": str(e)[:600]}
+        if r["status"] == "failed":
+            self.state.event("ngt-warning", error=r.get("error"))
+            log.warning("NGT was not installed (the cutover is unaffected): %s", r.get("error"))
+        else:
+            self.state.event("ngt", status=r["status"], version=r.get("version"))
+        return r
 
     # ---- PCI to SCSI conversion ---------------------------------------------
     def wants_conversion(self):

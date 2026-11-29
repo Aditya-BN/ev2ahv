@@ -372,6 +372,9 @@ def cutover_summary(r, now=None):
     verify = {k: val for k, val in (r.get("verify") or {}).items() if isinstance(val, (str, int, float, bool))}
     out = {"completed_at": now or time.time(), "target_vm_id": r.get("vm"), "verify": verify}
     out.update({k: t[k] for k in TIMINGS if t.get(k) is not None})
+    n = r.get("ngt")
+    if n:
+        out["ngt"] = {k: n[k] for k in ("status", "version", "error") if n.get(k) is not None}
     return out
 
 
