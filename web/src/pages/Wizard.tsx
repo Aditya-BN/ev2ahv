@@ -17,11 +17,11 @@ const RESYNC = [5, 15, 30, 60, 120, 240, 720, 1440];
 interface WS {
   name: string; sourceId: string; targetId: string; project: string; cluster: string; container: string;
   vmIds: string[]; netMap: Record<string, string>; testNet: boolean; testMap: Record<string, string>;
-  prep: Prep; vmSet: Record<string, VmSettings>; schedMode: 'now' | 'later'; schedAt: string; schedTz: string; resync: number;
+  prep: Prep; vmSet: Record<string, VmSettings>; schedMode: 'now' | 'later'; schedAt: string; schedTz: string; resync: number; winOn: boolean; winStart: string; winEnd: string;
 }
 const EMPTY: WS = {
   name: '', sourceId: '', targetId: '', project: 'None', cluster: '', container: '', vmIds: [], netMap: {}, testNet: false, testMap: {},
-  prep: { ...DEFAULT_PREP }, vmSet: {}, schedMode: 'now', schedAt: '', schedTz: 'Asia/Jakarta', resync: 60,
+  prep: { ...DEFAULT_PREP }, vmSet: {}, schedMode: 'now', schedAt: '', schedTz: 'Asia/Jakarta', resync: 60, winOn: false, winStart: '22:00', winEnd: '04:00',
 };
 
 export const vmWarnings = (w: Workload): string[] => {
@@ -72,6 +72,7 @@ export default function Wizard() {
         prep: { ...DEFAULT_PREP, ...p.prep, windows_password: '', linux_password: '' }, vmSet: p.vm_settings || {},
         schedMode: p.schedule.seed_at ? 'later' : 'now', schedAt: p.schedule.seed_at ? epochToZoned(p.schedule.seed_at, p.schedule.timezone) : '',
         schedTz: p.schedule.timezone, resync: p.schedule.resync_minutes,
+        winOn: !!p.schedule.cutover_window, winStart: p.schedule.cutover_window?.start || '22:00', winEnd: p.schedule.cutover_window?.end || '04:00',
       });
       setNamed(true); setLoaded(true);
     }).catch((e) => { showError(e, 'Edit Migration Plan'); nav('/dashboard'); });
@@ -104,7 +105,7 @@ export default function Wizard() {
         return true;
       }
       case 4: return selected.every((w) => { const s = setting(w); return !!s.target_name?.trim() && (s.vcpus || 0) >= 1 && (s.memory_mib || 0) >= 256; });
-      case 5: return ws.schedMode === 'now' || (!!ws.schedAt && zonedToEpoch(ws.schedAt, ws.schedTz) > Date.now() / 1000);
+      case 5: return (!ws.winOn || ws.winStart !== ws.winEnd) && (ws.schedMode === 'now' || (!!ws.schedAt && zonedToEpoch(ws.schedAt, ws.schedTz) > Date.now() / 1000));
     }
     return false;
   };
@@ -127,7 +128,8 @@ export default function Wizard() {
       test_network: ws.testNet,
       prep: { ...p, windows_password: p.windows_password || null, linux_password: p.linux_password || null, virtio_source: p.virtio_source || null },
       vm_settings,
-      schedule: { seed_at: ws.schedMode === 'later' ? zonedToEpoch(ws.schedAt, ws.schedTz) : null, timezone: ws.schedTz, resync_minutes: ws.resync },
+      schedule: { seed_at: ws.schedMode === 'later' ? zonedToEpoch(ws.schedAt, ws.schedTz) : null, timezone: ws.schedTz, resync_minutes: ws.resync,
+        cutover_window: ws.winOn ? { start: ws.winStart, end: ws.winEnd } : null },
       start,
     };
   };
@@ -482,6 +484,15 @@ function Step6({ ws, set, selected, source, target, networks, setting, goto }: S
           <select value={ws.resync} onChange={(e) => set({ resync: Number(e.target.value) })}>
             {(RESYNC.includes(ws.resync) ? RESYNC : [...RESYNC, ws.resync].sort((a, b) => a - b)).map((m) => <option key={m} value={m}>{m >= 60 ? `${m / 60} hour${m === 60 ? '' : 's'}` : `${m} minutes`}</option>)}
           </select></Field>
+        <label className="cb"><input type="checkbox" checked={ws.winOn} onChange={(e) => set({ winOn: e.target.checked })} /> Only start scheduled cutovers inside a daily window</label>
+        {ws.winOn && (
+          <div className="sched-row">
+            <input type="time" aria-label="Cutover window start" value={ws.winStart} onChange={(e) => set({ winStart: e.target.value })} />
+            <span>to</span>
+            <input type="time" aria-label="Cutover window end" value={ws.winEnd} onChange={(e) => set({ winEnd: e.target.value })} />
+            <span className="muted">{ws.schedTz === 'Asia/Jakarta' ? 'WIB' : tzLabel(ws.schedTz)}. A cutover that comes due outside the window waits for the next opening.</span>
+          </div>)}
+        {ws.winOn && ws.winStart === ws.winEnd && <div className="field-error">Start and end must differ.</div>}
       </div>
       <p className="muted">Save keeps the plan as Not Started. Save and Start begins data seeding{ws.schedMode === 'later' ? ' at the scheduled time' : ' now'}.</p>
     </div>

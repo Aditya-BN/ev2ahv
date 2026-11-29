@@ -80,3 +80,19 @@ These are present in ev2ahv but not found in the Move sources above. They are no
 - Get the official Move user guide section on migration plans and cutover from portal.nutanix.com, for the Move version ev2ahv targets (`api-notes.md` says 6.2). Portal access was not possible from this session.
 - Check the nutanix.dev Move API schema (OpenAPI, "Download OpenAPI specification") for the per-VM schedule fields, the plan update rules, and the `cutover` action parameters. Only the first part of the page was readable.
 - Confirm which "bypass guest operations" behaviour Move actually has. Nothing found.
+
+## Gaps closed in ev2ahv (D8b, 2026-11-29, branch adit/cutover)
+
+Code and mock only; not run against the lab. Where ev2ahv now stands against the "Lacks" rows above:
+
+| Setting | Now | Where |
+|---|---|---|
+| Scheduled cutover time | Closed. Per VM or selection, epoch time shown in the appliance timezone; VM status "Scheduled for Cutover". | `PlanVm.cutover_at`, `PUT /plans/{id}/cutover-settings`, `server/ev2ahv_server/cutover_sched.py` |
+| Cutover window | Closed (own design, Move has none that we found). Daily start/end in the plan timezone; a cutover due outside it is postponed with an event. | `Schedule.cutover_window` |
+| Cutover run mode | Closed: manual cutover (also replaces a schedule) or scheduled. | `PlanAction` "unschedule" |
+| Source power-off | Closed as display plus choice: always off during cutover (engine); on rollback "start" (default) or "leave off". | `VmSettings.rollback_source` |
+| Source rename | Not done. No verified rename call in `everrun_api.py`, and rollback looks the VM up by name. | none |
+| Post-migration scripts | Partly: the existing guest cleanup can run automatically after a verified cutover. No user-supplied post scripts. | `VmSettings.post_cutover_cleanup` |
+| Plan editable after start | Cutover settings and the window can be edited after start; IP/MAC stay fixed and are shown read-only. | CutoverDialog |
+
+Worker rules: a resync runs first when the last one is older than the plan interval; a schedule missed by more than 30 minutes (appliance down) is dropped with a warning, not started late.

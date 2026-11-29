@@ -617,6 +617,26 @@ When you are done, choose **Discard**. It deletes only the test VM and returns t
 8. Do a **Resync now**, and wait for it to finish.
 9. Have a way to reach the guest after cutover that does not depend on the everRun portal.
 
+### Scheduling a cutover
+
+You do not have to be there when the cutover starts. On the migration progress page, select the VMs that are **Ready to Cutover** (or **Tested**) and choose **Schedule cutover**, or use **Cutover settings** on a single row. The dialog shows the times in the appliance timezone (WIB by default).
+
+| Setting | What it does |
+|---|---|
+| Date and time | The VM moves to **Scheduled for Cutover** and the cutover starts at that time. **Cancel schedule** puts it back. **Cutover** on the same VM starts it right away and drops the schedule. |
+| Cutover window | Optional, for the whole plan: a daily start and end time (for example 22:00 to 04:00). A cutover that comes due outside the window waits for the next opening, and the Events page says so. |
+| Final verify | Full, sample or none, as in section 2.4. |
+| On rollback | Power the source back on (the default), or leave it powered off. The source is always powered off during the cutover itself. |
+| IP and MAC | Shown only. They come from the plan and cannot change after it has started. |
+| Guest cleanup | Run the cleanup (removes the Stratus software on AHV) automatically after a verified cutover. Needs automatic guest preparation. If the cleanup fails, the VM stays Completed and the Events page shows the error. |
+
+What to know:
+
+- If the last resync is older than the resync interval, ev2ahv resyncs first and then starts. While a VM waits, it keeps resyncing at the interval.
+- The schedule is stored on the appliance, so it survives a restart. If the appliance was down at the time and comes back within 30 minutes, the cutover starts. After more than 30 minutes the schedule is dropped (VM back to Ready to Cutover, warning event): a cutover nobody expects is worse than none. Schedule it again.
+- A prep-check FAIL blocks scheduling unless you confirm with force. If one appears later, the scheduled cutover does not start.
+- Renaming the source VM on everRun after the cutover is not offered: the everRun API has no verified rename call, and rollback finds the source by its name.
+
 ### Run it
 
 Select the VM and choose **Cutover**. The dialog says what follows: the source VM is shut down, a final sync copies the remaining changes to AHV, the AHV VM is created and powered on. If prep-check shows a FAIL, the console asks you to choose "Cutover anyway" explicitly.
