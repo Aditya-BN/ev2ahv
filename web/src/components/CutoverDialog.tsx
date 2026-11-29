@@ -82,10 +82,10 @@ export function CutoverDialog({ plan, vms, onClose, onDone }: { plan: Plan; vms:
         </select></label>
 
       <h4 className="section">Source VM</h4>
-      <dl className="kv">
+      <dl className="kv" style={{ gridTemplateColumns: "150px minmax(0, 1fr)" }}>
         <dt>At cutover</dt><dd>The source VM is always powered off (a copy with the same IP and MAC must never run at the same time).</dd>
         <dt>On rollback</dt><dd>
-          <select aria-label="On rollback" value={rb} onChange={(e) => setRb(e.target.value as typeof rb)}>
+          <select aria-label="On rollback" style={{ width: "100%" }} value={rb} onChange={(e) => setRb(e.target.value as typeof rb)}>
             <option value="start">Power the source back on (as found before cutover)</option>
             <option value="leave_off">Leave the source powered off</option>
           </select>
