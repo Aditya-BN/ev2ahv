@@ -70,7 +70,7 @@ class Freeze:
         self.t, self.timeout, self.proc = transport, int(timeout), None
 
     def __enter__(self):
-        self.t.run("true", timeout=60)       # open the shared ssh connection before anything is frozen
+        self.t.run(self.t.helper_cmd("version"), timeout=60)       # open the shared ssh connection before anything is frozen
         self.proc = subprocess.Popen(self.t.argv(self.t.helper_cmd("quiesce", "--max-seconds", self.timeout)),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         line = self.proc.stdout.readline().decode(errors="replace").strip()

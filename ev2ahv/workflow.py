@@ -99,8 +99,8 @@ class Migration:
 
     @property
     def agent_freeze(self):
-        s = self.p["source"]
-        return s["type"] == "agent" and s["agent"]["final"] == "freeze"
+        s = self.p.get("source") or {}
+        return s.get("type") == "agent" and s["agent"]["final"] == "freeze"
 
     def agent_install(self):
         return agentlib.run_installer(self.p, self.dir, "install", self.dry_run)
