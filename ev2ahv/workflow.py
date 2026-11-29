@@ -571,7 +571,7 @@ class Migration:
                                               "disks": len(self._bus_disks(vm_id, "SCSI"))})
             self.mark("converted")
         return {"vm": vm_id, "timings": self.state.get("timings"), "verify": self.state.get("verify"),
-                "conversion": self.state.get("conversion")}
+                "final_sync": self.state.get("final_sync"), "conversion": self.state.get("conversion")}
 
     # ---- PCI to SCSI conversion ---------------------------------------------
     def wants_conversion(self):
@@ -771,9 +771,13 @@ class Migration:
     def test_name(self):
         return self.p["target"]["vm_name"] + "-test"
 
-    def test_subnet(self):
-        # D30b: no fallback to the production subnet. A test copy shares the source's IP, so it must never land there
-        return self.p["target"].get("test_subnet") or None
+    def test_subnet(self, nic=None):
+        """Test subnet of one NIC: its own (D29, from the source network's mapping), else the plan-wide
+        target.test_subnet, else None: there is no fallback to the production subnet (D30b). Without a NIC: the first NIC's."""
+        t = self.p["target"]
+        nics = self.p.get("nics") or []
+        nic = nic or (nics[0] if nics else {})
+        return nic.get("test_subnet") or t.get("test_subnet") or None   # D30b: never the production subnet
 
     def test(self):
         """Boot a copy of the last synced data on the test subnet while the source keeps running. The staging disks are
@@ -791,7 +795,7 @@ class Migration:
         if existing:
             raise RuntimeError(f"test VM {name} already exists. Discard it first")
         subnet = self.test_subnet()
-        if not subnet:
+        if not subnet or not all(self.test_subnet(n) for n in self.p.get("nics") or []):
             raise RuntimeError("no test network is defined for this plan, so the test is refused: a test copy on the "
                                "production network would clash with the running source. Add a test network to the "
                                "plan (target.test_subnet) and try again")
@@ -804,8 +808,8 @@ class Migration:
         cluster = self.prism.cluster_id(self.p["target"]["cluster"])
         p = copy.deepcopy(self.p)
         p["target"]["vm_name"] = name
-        p["nics"] = [dict(n, subnet=subnet, keep_mac=False, mac=None) for n in p.get("nics") or []]
-        subnets = {subnet: self.prism.subnet_id(subnet, cluster)} if subnet else {}
+        p["nics"] = [dict(n, subnet=self.test_subnet(n), keep_mac=False, mac=None) for n in p.get("nics") or []]
+        subnets = {n["subnet"]: self.prism.subnet_id(n["subnet"], cluster) for n in p["nics"]}
         sources = [(staging[d["name"]]["size"], self.prism.disk_ref(writer_vm, staging[d["name"]]["disk_id"]))
                    for d in self.p["disks"]]
         payload = builder.vm_payload(p, cluster, sources, subnets)
@@ -814,7 +818,7 @@ class Migration:
         self.state.set("test_vm", vm_id)
         self.prism.power(vm_id, "power-on")
         self.state.event("test", vm=vm_id, subnet=subnet)
-        return {"test_vm": vm_id, "name": name, "subnet": subnet}
+        return {"test_vm": vm_id, "name": name, "subnet": subnet, "subnets": [n["subnet"] for n in p["nics"]]}
 
     def discard_test(self):
         """Delete the test VM (never the target or anything else)."""
