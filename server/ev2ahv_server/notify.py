@@ -4,7 +4,7 @@ Settings live in the settings document under "notifications"; the SMTP password 
 token) are write-only and stored encrypted in the secret store. Sending never blocks the worker: emit() only puts the
 message on a queue, and one daemon thread delivers it with retries and backoff.
 """
-import json, logging, queue, smtplib, ssl, threading, time, urllib.request
+import http.client, ipaddress, json, logging, queue, smtplib, socket, ssl, threading, time, urllib.request
 from email.message import EmailMessage
 from urllib.parse import urlparse
 
@@ -67,6 +67,12 @@ def save(store, doc_cfg, incoming):
             u = urlparse(url)
             if u.scheme not in ("http", "https") or not u.hostname:
                 raise NotifyError("Webhook URL must start with http:// or https://")
+            try:
+                addrs = {a[4][0] for a in socket.getaddrinfo(u.hostname, None)}
+            except OSError:
+                addrs = set()       # not resolvable from here right now; the check when sending still applies
+            if any(map(blocked, addrs)):
+                raise NotifyError(f"Webhook address {u.hostname} is this appliance itself or a link-local address")
             store.set_secret(SECRET_URL, url)
         else:
             store.db.execute("DELETE FROM secrets WHERE owner=?", (SECRET_URL,))
@@ -110,10 +116,49 @@ def _send_smtp(cfg, password, subject, body):
         cli.send_message(msg, to_addrs=[a.strip() for a in s["to"].replace(";", ",").split(",") if a.strip()])
 
 
+def blocked(ip):
+    """A webhook must not reach services that only listen inside the appliance, or link-local ones such as metadata."""
+    a = ipaddress.ip_address(ip.split("%")[0])
+    a = getattr(a, "ipv4_mapped", None) or a
+    return a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast
+
+
+def _connect(*a, **kw):
+    """Checks the address actually connected to, so a changed DNS answer or a redirect does not get around it."""
+    s = socket.create_connection(*a, **kw)
+    ip = s.getpeername()[0]
+    if blocked(ip):
+        s.close()
+        raise NotifyError(f"refusing to send to {ip}")
+    return s
+
+
+class _Http(http.client.HTTPConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = _connect
+
+
+class _Https(http.client.HTTPSConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = _connect
+
+
+class _HttpHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_Http, req)
+
+
+class _HttpsHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Https, req, context=ssl.create_default_context())
+
+
 def _send_webhook(url, payload):
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json",
                                                                      "User-Agent": "ev2ahv"}, method="POST")
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:   # noqa: S310  (http/https only, checked on save)
+    with urllib.request.build_opener(_HttpHandler, _HttpsHandler).open(req, timeout=TIMEOUT) as r:
         if r.status >= 300:
             raise RuntimeError(f"webhook answered HTTP {r.status}")
 

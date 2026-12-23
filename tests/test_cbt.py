@@ -71,6 +71,19 @@ class EverrunShapeTest(unittest.TestCase):
         self.assertEqual(names, ["nbd-server-start", "block-export-add", "block-export-del", "nbd-server-stop"])
         self.assertEqual(q.calls[0][1], {"addr": {"type": "unix", "data": {"path": "/nbd.sock"}}})
 
+    def test_nbd_server_is_stopped_when_a_later_call_fails(self):
+        for broken in ("block-export-add", "block-export-del"):
+            q, seen = FakeQmp(), []
+
+            def qmp(execute, arguments=None):
+                seen.append(execute)
+                if execute == broken:
+                    raise RuntimeError("no")
+                return q(execute, arguments)
+            with self.assertRaises(RuntimeError):
+                QemuBitmap(qmp, "disk0", "/nbd.sock", map_cmd=lambda argv: "[]", start_server=True).dirty("ev2ahv-cbt-0")
+            self.assertEqual(seen[-1], "nbd-server-stop", broken)
+
     def test_find_node_takes_the_format_node_not_the_file_node(self):
         nodes = [{"node-name": "libvirt-4-storage", "drv": "file", "file": "/d/a"},
                  {"node-name": "libvirt-4-format", "drv": "raw", "file": "/d/a"}]

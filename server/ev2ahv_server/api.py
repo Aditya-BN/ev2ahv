@@ -1069,7 +1069,7 @@ def spa(path: str):
     if path.startswith("api/"):
         raise HTTPException(404, "Not found")
     f = os.path.join(DIST, path)
-    if path and os.path.isfile(f) and os.path.realpath(f).startswith(os.path.realpath(DIST)):
+    if path and os.path.isfile(f) and os.path.realpath(f).startswith(os.path.realpath(DIST) + os.sep):
         return FileResponse(f)
     index = os.path.join(DIST, "index.html")
     if os.path.exists(index):

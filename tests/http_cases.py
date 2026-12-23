@@ -422,6 +422,10 @@ class StaticTest(Base):
             with open(os.path.join(self.tmp.name, f), "w") as fh:
                 fh.write(txt)
 
+    def test_a_directory_next_to_dist_is_not_served(self):
+        # called directly: over HTTP the client and nginx tidy the path first
+        self.assertEqual(os.path.basename(api.spa("../dist-old/secret.txt").path), "index.html")
+
     def test_files_and_the_page_fallback(self):
         c = client()
         self.assertEqual(c.get("/logo.svg").text, "LOGO")

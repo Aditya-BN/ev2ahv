@@ -1,5 +1,6 @@
 """Migration report (HTML / CSV, redaction, timeline) and notifications (fake SMTP and webhook servers)."""
 import base64, csv, io, json, os, socketserver, subprocess, sys, tempfile, textwrap, threading, time, unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
@@ -154,7 +155,27 @@ class NotifyTest(unittest.TestCase):
         self.smtp.shutdown(), self.hook.shutdown(), self.smtp.server_close(), self.hook.server_close()
         self.tmp.cleanup()
 
+    def allow_loopback(self):
+        """The fake server listens on 127.0.0.1, which a real webhook may not use."""
+        p = mock.patch.object(notify, "blocked", lambda ip: False)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_webhook_to_the_appliance_itself_is_refused(self):
+        port = self.hook.server_address[1]
+        for host in ("127.0.0.1", "localhost", "127.1", "[::1]", "[::ffff:127.0.0.1]", "0.0.0.0", "169.254.169.254", "[fe80::1]"):
+            with self.assertRaises(notify.NotifyError, msg=host):
+                notify.save(self.store, None, {"webhook": {"url": f"http://{host}:{port}/x"}})
+        notify.save(self.store, None, {"webhook": {"url": "https://192.0.2.7/x"}})      # a normal address is fine
+
+    def test_webhook_that_only_later_points_at_the_appliance(self):
+        self.store.set_secret(notify.SECRET_URL, f"http://127.0.0.1:{self.hook.server_address[1]}/hook")
+        res = dict(notify.deliver(self.store, "ready", "p", "v"))
+        self.assertIn("refusing to send to 127.0.0.1", res["webhook"])
+        self.assertEqual(self.hook.got, [])
+
     def configure(self, **kw):
+        self.allow_loopback()
         cfg = {"enabled": True, "events": list(notify.EVENTS),
                "smtp": {"host": "127.0.0.1", "port": self.smtp.server_address[1], "tls": "none", "user": "u",
                         "password": "smtp-pass-1", "from": "ev2ahv@example.com", "to": "ops@example.com"},

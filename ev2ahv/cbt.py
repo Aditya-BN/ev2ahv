@@ -119,19 +119,19 @@ class QemuBitmap:
 
     def dirty(self, frozen):
         export = "ev2ahv-cbt-export"
-        started = False
         if self.start_server:
             self.qmp("nbd-server-start", {"addr": {"type": "unix", "data": {"path": self.sock}}})
-            started = True
-        self.qmp("block-export-add", {"type": "nbd", "id": export, "node-name": self.node, "name": export,
-                                      "bitmaps": [frozen]})
-        try:
-            out = self.map_cmd(["qemu-img", "map", "--output=json", "--image-opts",
-                                f"driver=nbd,server.type=unix,server.path={self.sock},export={export},"
-                                f"x-dirty-bitmap=qemu:dirty-bitmap:{frozen}"])
+        try:        # from here on, whatever fails, the guest's QEMU must not keep a server or an export of ours
+            self.qmp("block-export-add", {"type": "nbd", "id": export, "node-name": self.node, "name": export,
+                                          "bitmaps": [frozen]})
+            try:
+                out = self.map_cmd(["qemu-img", "map", "--output=json", "--image-opts",
+                                    f"driver=nbd,server.type=unix,server.path={self.sock},export={export},"
+                                    f"x-dirty-bitmap=qemu:dirty-bitmap:{frozen}"])
+            finally:
+                self.qmp("block-export-del", {"id": export})
         finally:
-            self.qmp("block-export-del", {"id": export})
-            if started:
+            if self.start_server:
                 self.qmp("nbd-server-stop")
         return parse_map(json.loads(out))
 

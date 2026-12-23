@@ -94,7 +94,7 @@ def check_device(path):
 
 
 def serve():
-    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    inp, out, op = sys.stdin.buffer, sys.stdout.buffer, None
     try:
         req = json.loads(inp.readline().decode() or "{}")
         op, args = req.get("op"), [str(a) for a in req.get("args") or []]
@@ -103,9 +103,16 @@ def serve():
                 raise PermissionError("device argument missing")
             args[0] = check_device(args[0])
         if op == "rescan":
-            for h in glob.glob("/sys/class/scsi_host/host*/scan"):
-                with open(h, "w") as fh:
-                    fh.write("- - -")
+            hosts, done = glob.glob("/sys/class/scsi_host/host*/scan"), 0
+            for h in hosts:
+                try:
+                    with open(h, "w") as fh:
+                        fh.write("- - -")
+                    done += 1
+                except OSError as e:     # e.g. the controller of the CD-ROM; the disks are on another one
+                    sys.stderr.write(f"ev2ahv-blockd: rescan of {h}: {e}\n")
+            if not done:
+                raise OSError(f"none of the {len(hosts)} SCSI hosts could be rescanned")
             subprocess.run(["udevadm", "settle", "--timeout=20"], check=False)
             out.write(b"ok\n")
         elif op == "offline":
@@ -131,6 +138,13 @@ def serve():
         out.write(f"EV2AHV-REFUSED {e}\n".encode())
         out.flush()
         return 3
+    except (OSError, subprocess.CalledProcessError) as e:
+        if op not in ("rescan", "offline"):
+            raise
+        sys.stderr.write(f"ev2ahv-blockd: {op} failed: {e}\n")
+        out.write(f"failed: {e}\n".encode())
+        out.flush()
+        return 1
 
 
 if __name__ == "__main__":

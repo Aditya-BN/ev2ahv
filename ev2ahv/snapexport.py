@@ -127,3 +127,11 @@ class SnapshotExporter:
         d = info.get("dir", "")
         if d and d.startswith(self.local_root + "/") and ".." not in d:
             self.local.run(f"rm -rf {shlex.quote(d)}", check=False)
+
+    def remove_all(self):
+        """Delete every export of this plan and its raw copies, by exact name: "app-*" would also match plan app-prod."""
+        mine = re.compile(re.escape(self.plan) + r"-(seed|final|resync\d+)")
+        for root in filter(None, (self.workdir.rstrip("/"), self.local_root)):
+            for n in self.local.run(f"ls -1 {shlex.quote(root)}", check=False).splitlines():
+                if mine.fullmatch(n):
+                    self.local.run(f"rm -rf {shlex.quote(root + '/' + n)}", check=False)

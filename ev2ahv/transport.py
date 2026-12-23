@@ -41,7 +41,7 @@ class Transport:
 
     # privileged steps on the writer; BlockdTransport routes them through the root helper
     def rescan(self):
-        self.run("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done", check=False)
+        self.run("ok=1; for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h && ok=0; done; exit $ok")
 
     def offline(self, device):
         real = self.run(f"readlink -f {shlex.quote(device)}").strip()
@@ -375,10 +375,17 @@ class BlockdTransport(LocalTransport):
         return int(self._call("size", device).strip())
 
     def rescan(self):
-        self._call("rescan")
+        self._done("rescan")
 
     def offline(self, device):
-        self._call("offline", device)
+        self._done("offline", device)
+
+    def _done(self, op, *args):
+        """For ops that change something: anything but "ok", also a connection that just ends, is a failure."""
+        out = self._call(op, *args).strip()
+        if out != "ok":
+            raise RuntimeError(f"disk {op} {' '.join(args)}: {out or 'the root helper gave no answer'} "
+                               "(journalctl -u 'ev2ahv-blockd@*')")
 
     def uuid(self):
         return self._call("uuid").strip()

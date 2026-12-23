@@ -955,8 +955,7 @@ class Migration:
         if self.snap_mode and not self.dry_run and self.state.get("export"):
             ex = self.state.get("export")
             self._snap().remove(ex)   # exported VHD/VHDX and their raw copies; everRun snapshots were deleted at export time
-            self._snap().local.run(f"rm -rf {shlex.quote(self._snap().workdir + '/' + self.p['name'] + '-')}* "
-                                   f"{shlex.quote(self._snap().local_root + '/' + self.p['name'] + '-')}*", check=False)
+            self._snap().remove_all()
             self.state.set("export", None)
             out["removed_export"] = True
         if delete_target and self.state.get("target_vm"):

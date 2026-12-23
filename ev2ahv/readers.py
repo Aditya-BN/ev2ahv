@@ -41,9 +41,11 @@ class ExportReader(SourceReader):
         transport.setup()
         raw = os.path.join(workdir, os.path.basename(path) + ".ev2ahv.raw")
         q_in, q_raw = shlex.quote(path), shlex.quote(raw)
-        transport.run(f"mkdir -p {shlex.quote(workdir)}; [ -s {q_raw} ] && [ {q_raw} -nt {q_in} ] || "
-                      f"qemu-img convert -p -O raw {q_in} {q_raw}.tmp && mv -f {q_raw}.tmp {q_raw} || [ -s {q_raw} ]",
-                      timeout=7200)
+        # converted before and newer than the export: use it. Otherwise the convert must succeed; an older raw file that
+        # is still there would be yesterday's data
+        transport.run(f"mkdir -p {shlex.quote(workdir)} && if ! {{ [ -s {q_raw} ] && [ {q_raw} -nt {q_in} ]; }}; then "
+                      f"qemu-img convert -p -O raw {q_in} {q_raw}.tmp && mv -f {q_raw}.tmp {q_raw} || "
+                      f"{{ rm -f {q_raw}.tmp; exit 1; }}; fi", timeout=7200)
         self.raw = raw
         super().__init__(transport, raw, chunk, max_mbps)
 

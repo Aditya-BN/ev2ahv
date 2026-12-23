@@ -12,7 +12,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server"), os.path.join(ROOT, "tools")]
 
-from ev2ahv import blockd, plan, workflow  # noqa: E402
+from ev2ahv import blockd, plan, transport, workflow  # noqa: E402
 from ev2ahv.credentials import Credentials  # noqa: E402
 from ev2ahv.helper import ev2ahv_helper  # noqa: E402
 from ev2ahv.prism import NotOwned, Prism  # noqa: E402
@@ -534,6 +534,24 @@ class BlockdAllowlist(Sandbox):
             rc, out, helper_main, _, _ = self.serve(req)
             self.assertEqual(rc, 3, req)
             helper_main.assert_not_called()
+
+    def test_failed_disk_changes_are_reported_to_the_app(self):
+        """Both ends: what serve() answers, and what the app makes of the answer."""
+        hosts = [os.path.join(self.t, "gone", "scan"), self.write(os.path.join(self.t, "scan"), "")]
+        t = transport.BlockdTransport()
+        for op, arg, scans, ok in (("rescan", [], hosts, True), ("rescan", [], hosts[:1], False), ("rescan", [], [], False),
+                                   ("offline", ["/dev/sdb"], [], False)):      # no /sys/block/sdb/device here
+            with mock.patch.object(blockd.glob, "glob", lambda p, s=scans: s), \
+                    mock.patch.object(blockd.os.path, "basename", lambda p: "no-such-disk"):
+                rc, out, _, _, _ = self.serve({"op": op, "args": arg})
+            self.assertEqual((rc or 0) == 0, ok, out)
+            with mock.patch.object(t, "_call", lambda *a: out):
+                if ok:
+                    getattr(t, op)(*arg)
+                else:
+                    self.assertRaisesRegex(RuntimeError, f"disk {op}.*failed", getattr(t, op), *arg)
+        with mock.patch.object(t, "_call", lambda *a: ""):
+            self.assertRaisesRegex(RuntimeError, "no answer", t.rescan)
 
     def test_serve_passes_the_canonical_device_to_the_helper(self):
         rc, _, helper_main, _, _ = self.serve({"op": "write", "args": ["/dev/sdb", "--chunk", "4096"]})

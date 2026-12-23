@@ -1,8 +1,8 @@
 """D27: CBT confirmation and event, least-privilege (sudo -n exact) commands, snapshot-export commands and plan checks."""
-import os, subprocess, sys, tempfile, textwrap, unittest
+import os, subprocess, sys, tempfile, textwrap, time, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
-from ev2ahv import everrun, leastpriv, plan as planlib, snapexport, transport  # noqa: E402
+from ev2ahv import everrun, leastpriv, plan as planlib, readers, snapexport, transport  # noqa: E402
 from ev2ahv.helper import ev2ahv_helper as helper  # noqa: E402
 
 API = textwrap.dedent("""
@@ -174,6 +174,58 @@ class SnapshotExportTest(unittest.TestCase):
         self.assertFalse(any("pw" in c for c, _ in calls if "vm-snapshot-" in c))
         with self.assertRaises(RuntimeError):
             snapexport.SnapshotExporter(src, "p", "pw", node=node, local=local).export("seed", expected=2)
+
+
+class ExportFiles(unittest.TestCase):
+    """The real shell commands, with a stand-in for qemu-img."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = tmp.name
+        os.makedirs(f"{self.t}/bin")
+        self.addCleanup(os.environ.__setitem__, "PATH", os.environ["PATH"])
+        os.environ["PATH"] = f"{self.t}/bin:" + os.environ["PATH"]
+        self.write("d.vhdx", "new data")
+
+    def write(self, name, text, age=0):
+        p = os.path.join(self.t, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+        os.utime(p, (time.time() - age,) * 2)
+        return p
+
+    def convert(self, ok):
+        """qemu-img convert -p -O raw IN OUT"""
+        os.chmod(self.write("bin/qemu-img", '#!/bin/sh\ncp "$5" "$6"\n' + ("" if ok else "exit 1\n")), 0o755)
+        readers.ExportReader(f"{self.t}/d.vhdx", f"{self.t}/w")
+        with open(f"{self.t}/w/d.vhdx.ev2ahv.raw") as fh:
+            return fh.read()
+
+    def test_a_failed_convert_stops_even_with_an_older_image_there(self):
+        old = self.write("w/d.vhdx.ev2ahv.raw", "old data", age=3600)
+        with self.assertRaises(RuntimeError):
+            self.convert(ok=False)
+        with open(old) as fh:
+            self.assertEqual(fh.read(), "old data")
+        self.assertEqual(os.listdir(f"{self.t}/w"), ["d.vhdx.ev2ahv.raw"])
+
+    def test_convert_and_reuse(self):
+        self.assertEqual(self.convert(ok=True), "new data")
+        self.write("d.vhdx", "new data", age=60)
+        self.assertEqual(self.convert(ok=False), "new data")      # up to date: not converted again
+
+    def test_cleanup_only_removes_this_plans_exports(self):
+        mine = ["app-seed", "app-final", "app-resync1797990203"]
+        others = ["app-prod-seed", "app-prod-resync1", "my-app-seed", "app-seed.bak", "app-notes"]
+        for root in ("work", "share/export"):
+            for n in mine + others:
+                self.write(f"{root}/{n}/f", "x")
+        src = {"vm": "v", "host": "h", "workdir": f"{self.t}/work",
+               "export": {"node_path": "/n/x", "appliance_path": f"{self.t}/share/export"}}
+        snapexport.SnapshotExporter(src, "app", "", node=object()).remove_all()
+        for root in ("work", "share/export"):
+            self.assertEqual(sorted(os.listdir(f"{self.t}/{root}")), sorted(others))
 
 
 if __name__ == "__main__":
