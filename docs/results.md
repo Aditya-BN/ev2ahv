@@ -763,3 +763,18 @@ The downtime is above earlier full-verify runs of this VM (422 to 515 s). Most o
 disk after another (vda 170 s, vdc 86 s, vdd and vde 52 s each). Not investigated further; parallel disks (branch adit/perf) is
 meant to shorten it. `/ext4` and `/span` on the source are full from older load tests, so the fresh marker could only be
 written on `/data`.
+
+### 0.3.11 rebuilt after the second review, same day (commit 35c86b0)
+
+This build replaces the one above.
+
+| Test | Result |
+|---|---|
+| Image | 305,528,832 bytes, SMOKE OK, SCAN OK; a fresh temporary VM from it passed the same checks and was deleted |
+| Appliances 4, 3 and 2 | new build installed over the first one in 3 to 4 s; plans kept; self-test on appliance-4 PASS; its system disk is found as SCSI slot 0 |
+| Rocky cutover, with a second process on the appliance rescanning disks all the time | Completed; downtime 561.7 s, final sync 494.2 s. The rescan that came during the clone waited 2.8 s; the staging disks came back only after Prism had created the VM |
+| Data on AHV | static data 438 of 438 twice, fresh marker OK |
+| Rocky rollback | 33 s; the source runs on everRun, static data 438 of 438 twice, marker OK, AHV copy off |
+
+Only covered by unit and HTTP tests, not on the lab: the webhook changes, asking for stored passwords again, and deleting a
+plan again after a failed cleanup.
