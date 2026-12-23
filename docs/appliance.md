@@ -171,18 +171,19 @@ state. Build it on a machine with the repo, after `bash appliance/build.sh` (whi
 On the appliance (as admin, with sudo):
 
     sha256sum -c ev2ahv-upgrade-<version>.tar.gz.sha256
-    sudo ev2ahv-upgrade apply ev2ahv-upgrade-<version>.tar.gz
+    sudo ev2ahv-upgrade apply ev2ahv-upgrade-<version>.tar.gz     # add --allow-unsigned while no signing key is installed
     sudo ev2ahv-upgrade status              # installed version and backups
     sudo ev2ahv-upgrade rollback            # back to the previous app, venv and state
 
 `apply` checks every file against the bundle's manifest, refuses a downgrade (`--force` allows it) and refuses to run
 while a migration step is running (pause the plan or wait). It then stops `ev2ahv`, saves the app, the venv (when
 the requirements change), the state directory (`/var/lib/ev2ahv/.local/share/ev2ahv`: database, engine plans, chunk
-records) and `/etc/ev2ahv/ev2ahv.env` under `/var/lib/ev2ahv/backups/<UTC time>-<old version>/`, installs the new
+records) and `/etc/ev2ahv/ev2ahv.env` under `/var/lib/ev2ahv-upgrade/backups/<UTC time>-<old version>/`, installs the new
 version, starts it and waits for `/api/v2/appinfo` to report the new version. If that fails, it restores everything
 and starts the old version. Database schema changes run at startup from `MIGRATIONS` in
 `server/ev2ahv_server/store.py` (`PRAGMA user_version`); a newer database than the app knows is refused.
-Backups are not pruned; delete old ones by hand.
+Backups are not pruned; delete old ones by hand. Before 0.3.11 they were in `/var/lib/ev2ahv/backups/`, which the app
+user can change; `ev2ahv-upgrade` moves the ones root made to the new place and never restores anything else.
 
 Tried for real on 2026-11-27 (appliance-2, 0.2.0 -> 0.3.1 in 23 s, 0.3.1 -> 0.3.2 in 2 s; see docs/results.md). From 0.3.3 the image links the tool into `/usr/sbin`, so `sudo ev2ahv-upgrade ...` works; an appliance deployed from 0.3.2 or older gets the link only from the second upgrade on, so until then use `sudo /usr/local/sbin/ev2ahv-upgrade ...` or add it once with `sudo ln -s /usr/local/sbin/ev2ahv-upgrade /usr/sbin/ev2ahv-upgrade`. Since 0.3.3 the health check also reads `/api/v2/plans`, `plans/vms`, `providers`, `events` and `settings` and restores the old version if any is not 200. A 0.3.2 or older tool only checks `/api/v2/appinfo`, so check `/api/v2/plans` yourself after that upgrade.
 
@@ -193,11 +194,12 @@ Appliances older than 0.3.1 do not have `ev2ahv-upgrade` yet: extract it from th
 
 - **Health > Upgrade** (admins): upload the bundle. The app only writes it into `/var/lib/ev2ahv/upgrade/` with a
   `request.json`; `ev2ahv-upgrade.path` (root) starts `ev2ahv-upgrade apply-request`, which copies the bundle out of
-  the app-writable spool without following links, verifies and applies it exactly like the CLI, and writes
-  `status.json` for the page. The app restarts during the upgrade; the page shows the result when it is back.
+  the app-writable spool without following links, verifies and applies it like the CLI, and writes
+  `/var/lib/ev2ahv-upgrade/status.json` for the page. A downgrade is never accepted this way; use `--force` on the console. The app restarts during the upgrade; the page shows the result when it is back.
 - **Signing**: `python3 tools/make_bundle.py --sign owner.key` adds `manifest.json.sig` (Ed25519 over the manifest).
   Put the matching public key in `/etc/ev2ahv/upgrade-keys/<name>.pub` and from then on the appliance refuses
-  unsigned bundles and bundles signed with any other key. With no keys installed, unsigned bundles are accepted.
+  unsigned bundles and bundles signed with any other key. With no key installed (0.3.11 and later) the page refuses
+  uploads, and the console installs only with `--allow-unsigned`.
   Make a key pair with `openssl genpkey -algorithm ed25519 -out owner.key` and
   `openssl pkey -in owner.key -pubout -out owner.pub`; keep `owner.key` off the appliance.
 - **Older appliances**: the first bundle must be applied with the bundled tool (`sudo ev2ahv-upgrade apply`, which

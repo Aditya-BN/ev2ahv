@@ -17,7 +17,30 @@ def write(path, text):
         fh.write(text)
 
 
+def keypair(d):
+    import subprocess
+    k, pub = os.path.join(d, "sign.key"), os.path.join(d, "sign.pub")
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", k], check=True, capture_output=True)
+    subprocess.run(["openssl", "pkey", "-in", k, "-pubout", "-out", pub], check=True, capture_output=True)
+    return k, pub
+
+
 class Base(unittest.TestCase):
+    """A fake appliance with a trusted signing key installed, and a signed bundle."""
+    @classmethod
+    def setUpClass(cls):
+        cls.keydir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.keydir.cleanup)
+        cls.key, cls.pub = keypair(cls.keydir.name)
+
+    def build(self, name, **kw):
+        return make_bundle.build(os.path.join(self.tmp.name, name), "0.2.0", root=self.src, **{"sign_key": self.key, **kw})
+
+    def install_key(self, pub):
+        os.makedirs(up.P["keys"], exist_ok=True)
+        with open(pub) as src, open(os.path.join(up.P["keys"], "owner.pub"), "w") as dst:
+            dst.write(src.read())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
@@ -29,13 +52,15 @@ class Base(unittest.TestCase):
             write(os.path.join(self.src, f), txt)
         with open(TOOL) as fh:
             write(os.path.join(self.src, "appliance/rootfs/usr/local/sbin/ev2ahv-upgrade"), fh.read())
-        self.bundle, self.man = make_bundle.build(os.path.join(t, "dist"), "0.2.0", root=self.src)
+        self.bundle, self.man = self.build("dist")
         # a fake appliance
         a = os.path.join(t, "appl")
         up.P.update(app=f"{a}/opt/app", venv=f"{a}/opt/venv", data=f"{a}/var", state=f"{a}/var/state",
                     env=f"{a}/etc/ev2ahv.env", sock=f"{a}/run/app.sock", self=f"{a}/sbin/ev2ahv-upgrade",
                     link=f"{a}/usrsbin/ev2ahv-upgrade", cookie=f"{a}/run/health.cookie",
-                    keys=f"{a}/etc/upgrade-keys", spool=f"{a}/var/upgrade", units=f"{a}/units")
+                    keys=f"{a}/etc/upgrade-keys", spool=f"{a}/var/upgrade", units=f"{a}/units",
+                    root=f"{a}/var-upgrade")
+        self.install_key(self.pub)
         os.makedirs(f"{a}/usrsbin", exist_ok=True)
         write(f"{a}/opt/app/VERSION", "0.2.0\n")
         write(f"{a}/opt/app/ev2ahv/__init__.py", "v = 'old'\n")
@@ -86,7 +111,7 @@ class HealthTest(Base):
     def setUp(self):
         super().setUp()
         write(os.path.join(self.src, "VERSION"), "0.3.4\n")
-        self.bundle, self.man = make_bundle.build(os.path.join(self.tmp.name, "dist2"), "0.2.0", root=self.src)
+        self.bundle, self.man = self.build("dist2")
         write(up.P["cookie"], "tok\n")
         self.fetched = []
         self.status = {}
@@ -167,7 +192,7 @@ class TarfileWarningTest(Base):
 class BundleTest(Base):
     def test_manifest_covers_every_file(self):
         with tarfile.open(self.bundle) as tf:
-            names = {m.name for m in tf.getmembers()} - {"manifest.json"}
+            names = {m.name for m in tf.getmembers()} - {"manifest.json", "manifest.json.sig"}
         self.assertEqual(names, set(self.man["files"]))
         self.assertIn("app/web/dist/index.html", names)
         self.assertIn("wheels/fastapi-1.whl", names)
@@ -238,18 +263,18 @@ class ApplyTest(Base):
 
     def _fake_backups(self, names):
         for n in names:
-            write(f"{self.a}/var/backups/{n}/app/VERSION", "x\n")
+            write(f"{self.a}/var-upgrade/backups/{n}/app/VERSION", "x\n")
 
     def test_prune_keeps_the_newest_and_only_touches_its_own(self):
         self._fake_backups([f"2026112{i}T010101Z-0.3.{i}" for i in range(1, 6)])
-        write(f"{self.a}/var/backups/notes/app/VERSION", "x")          # not a backup name
-        os.makedirs(f"{self.a}/var/backups/20261129T010101Z-0.3.9")     # no app/
+        write(f"{self.a}/var-upgrade/backups/notes/app/VERSION", "x")          # not a backup name
+        os.makedirs(f"{self.a}/var-upgrade/backups/20261129T010101Z-0.3.9")     # no app/
         up.prune(2, dry_run=True)
-        self.assertEqual(len(os.listdir(f"{self.a}/var/backups")), 7)
+        self.assertEqual(len(os.listdir(f"{self.a}/var-upgrade/backups")), 7)
         kept, gone = up.prune(2)
         self.assertEqual([os.path.basename(k) for k in kept], ["20261124T010101Z-0.3.4", "20261125T010101Z-0.3.5"])
         self.assertEqual(len(gone), 3)
-        self.assertEqual(sorted(os.listdir(f"{self.a}/var/backups")),
+        self.assertEqual(sorted(os.listdir(f"{self.a}/var-upgrade/backups")),
                          ["20261124T010101Z-0.3.4", "20261125T010101Z-0.3.5", "20261129T010101Z-0.3.9", "notes"])
 
     def test_prune_refuses_keep_below_one_and_symlinks(self):
@@ -259,55 +284,47 @@ class ApplyTest(Base):
                 up.prune(k)
         victim = os.path.join(self.tmp.name, "victim")
         write(f"{victim}/app/VERSION", "keep me")
-        os.symlink(victim, f"{self.a}/var/backups/20261122T010101Z-0.3.2")
+        os.symlink(victim, f"{self.a}/var-upgrade/backups/20261122T010101Z-0.3.2")
         up.prune(1)
         self.assertTrue(os.path.exists(f"{victim}/app/VERSION"))
-        self.assertEqual(len(os.listdir(f"{self.a}/var/backups")), 2)
-
-
-def keypair(d):
-    import subprocess
-    k, pub = os.path.join(d, "sign.key"), os.path.join(d, "sign.pub")
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", k], check=True, capture_output=True)
-    subprocess.run(["openssl", "pkey", "-in", k, "-pubout", "-out", pub], check=True, capture_output=True)
-    return k, pub
+        self.assertEqual(len(os.listdir(f"{self.a}/var-upgrade/backups")), 2)
 
 
 class SignatureTest(Base):
-    """D7: signed bundles. Keys installed = signature required; no keys = unsigned accepted (as before)."""
-    def install_key(self, pub):
-        os.makedirs(up.P["keys"], exist_ok=True)
-        with open(pub) as src, open(os.path.join(up.P["keys"], "owner.pub"), "w") as dst:
-            dst.write(src.read())
-
+    """D7: signed bundles. Without a key nothing can be verified, so only an explicit switch on the console installs."""
     def test_signed_bundle_with_trusted_key_applies(self):
-        k, pub = keypair(self.tmp.name)
-        b, _ = make_bundle.build(os.path.join(self.tmp.name, "dist-s"), "0.2.0", root=self.src, sign_key=k)
-        self.install_key(pub)
-        up.apply(b, ops=self.ops())
+        up.apply(self.bundle, ops=self.ops())
         self.assertEqual(up.current_version(), "0.3.0")
 
-    def test_unsigned_bundle_refused_when_keys_installed(self):
-        _, pub = keypair(self.tmp.name)
-        self.install_key(pub)
-        with self.assertRaises(up.UpgradeError):
-            up.apply(self.bundle, ops=self.ops())
+    def refused(self, bundle, **kw):
+        with self.assertRaises(up.UpgradeError) as cm:
+            up.apply(bundle, ops=self.ops(), **kw)
         self.assertEqual(self.calls, [])
+        self.assertEqual(self.app_text(), "v = 'old'\n")
+        return str(cm.exception)
+
+    def test_unsigned_bundle_refused_when_keys_installed(self):
+        b, _ = self.build("dist-u", sign_key=None)
+        self.refused(b)
+        self.refused(b, allow_unsigned=True)     # the switch is only for appliances without a key
 
     def test_wrong_key_refused(self):
-        k, _ = keypair(self.tmp.name)
         other = os.path.join(self.tmp.name, "other")
         os.makedirs(other)
-        _, pub2 = keypair(other)
-        b, _ = make_bundle.build(os.path.join(self.tmp.name, "dist-s"), "0.2.0", root=self.src, sign_key=k)
-        self.install_key(pub2)
-        with self.assertRaises(up.UpgradeError):
-            up.apply(b, ops=self.ops())
-        self.assertEqual(self.calls, [])
+        k2, _ = keypair(other)
+        self.refused(self.build("dist-s", sign_key=k2)[0])
+
+    def test_without_a_key_only_an_explicit_switch_installs(self):
+        os.remove(os.path.join(up.P["keys"], "owner.pub"))
+        unsigned, _ = self.build("dist-u", sign_key=None)
+        self.assertIn("--allow-unsigned", self.refused(unsigned))
+        self.refused(self.bundle)                # a signature nobody can check is no better
+        up.apply(unsigned, ops=self.ops(), allow_unsigned=True)
+        self.assertEqual(up.current_version(), "0.3.0")
 
     def test_bundle_carries_and_installs_the_upgrade_units(self):
         write(os.path.join(self.src, "appliance/rootfs/usr/lib/systemd/system/ev2ahv-upgrade.path"), "[Path]\n")
-        b, man = make_bundle.build(os.path.join(self.tmp.name, "dist-u"), "0.2.0", root=self.src)
+        b, man = self.build("dist-u")
         self.assertIn("systemd/ev2ahv-upgrade.path", man["files"])
         os.makedirs(up.P["units"], exist_ok=True)
         up.apply(b, ops=self.ops())
@@ -326,7 +343,7 @@ class ApplyRequestTest(Base):
             json.dump(req or {"by": "nutanix"}, fh)
 
     def status(self):
-        with open(os.path.join(up.P["spool"], "status.json")) as fh:
+        with open(os.path.join(up.P["root"], "status.json")) as fh:
             return json.load(fh)
 
     def test_no_request_is_a_no_op(self):
@@ -340,9 +357,9 @@ class ApplyRequestTest(Base):
         self.assertFalse(os.path.exists(os.path.join(up.P["spool"], "bundle.tar.gz")))
         self.assertEqual((self.status()["state"], self.status()["by"]), ("done", "nutanix"))
 
-    def test_failure_is_reported_in_status(self):
-        write(f"{self.a}/opt/app/VERSION", "0.4.0\n")          # downgrade without force
-        self.spool(self.bundle)
+    def test_a_downgrade_is_refused_even_with_force(self):
+        write(f"{self.a}/opt/app/VERSION", "0.4.0\n")
+        self.spool(self.bundle, {"by": "nutanix", "force": True})
         self.assertFalse(up.apply_request(ops=self.ops()))
         self.assertEqual(self.status()["state"], "failed")
         self.assertIn("older", self.status()["message"])
@@ -354,6 +371,105 @@ class ApplyRequestTest(Base):
         self.assertFalse(up.apply_request(ops=self.ops()))
         self.assertEqual(self.status()["state"], "failed")
         self.assertEqual(up.current_version(), "0.2.0")
+
+
+    def test_unsigned_upload_is_refused_without_a_key(self):
+        os.remove(os.path.join(up.P["keys"], "owner.pub"))
+        self.spool(self.build("dist-u", sign_key=None)[0])
+        self.assertFalse(up.apply_request(ops=self.ops()))
+        self.assertEqual((self.status()["state"], self.calls), ("failed", []))
+        self.assertEqual(up.current_version(), "0.2.0")
+
+    def test_status_never_goes_through_a_link_the_app_planted(self):
+        victim = os.path.join(self.tmp.name, "victim")
+        write(victim, "root's file")
+        os.makedirs(up.P["spool"], exist_ok=True)
+        for n in ("status.json", "status.json.tmp"):
+            os.symlink(victim, os.path.join(up.P["spool"], n))
+        self.spool(self.bundle)
+        up.apply_request(ops=self.ops())
+        self.assertEqual(open(victim).read(), "root's file")
+
+    def test_request_that_is_a_link_or_a_fifo(self):
+        victim = os.path.join(self.tmp.name, "victim.json")
+        write(victim, '{"by": "secret"}')
+        os.makedirs(up.P["spool"], exist_ok=True)
+        req = os.path.join(up.P["spool"], "request.json")
+        for plant in (lambda: os.symlink(victim, req), lambda: os.mkfifo(req)):
+            plant()
+            self.assertFalse(up.apply_request(ops=self.ops()))      # no bundle, so it fails, but it does not hang
+            self.assertIsNone(self.status()["by"])
+            self.assertFalse(os.path.lexists(req))
+
+    def test_nothing_verified_or_run_lies_in_the_apps_directory(self):
+        seen = []
+        real = up.unpack
+
+        def unpack(bundle, into, *a):
+            seen.extend([bundle, into])
+            return real(bundle, into, *a)
+        up.unpack = unpack
+        self.addCleanup(lambda: setattr(up, "unpack", real))
+        self.spool(self.bundle)
+        self.assertTrue(up.apply_request(ops=self.ops()))
+        for p in seen + up.backups():
+            self.assertTrue(p.startswith(up.P["root"] + os.sep), p)
+
+
+class BackupFailsTest(Base):
+    def test_the_old_version_keeps_running_when_the_backup_fails(self):
+        os.mkfifo(f"{self.a}/var/state/planted")      # copytree cannot copy a fifo
+        with self.assertRaises(up.UpgradeError):
+            up.apply(self.bundle, ops=self.ops())
+        self.assertEqual([c[1] for c in self.calls], ["stop", "start"])
+        self.assertEqual(self.app_text(), "v = 'old'\n")
+        self.assertEqual(up.backups(), [])
+
+
+class OldBackupsTest(Base):
+    """0.3.10 and older kept backups in the app user's directory. rollback must find them, and only the real ones."""
+    def old(self, name, version):
+        write(f"{self.a}/var/backups/{name}/app/VERSION", version + "\n")
+        os.chmod(f"{self.a}/var/backups/{name}", 0o700)
+
+    def test_rollback_after_the_first_upgrade_finds_the_old_backup(self):
+        self.old("20261201T010101Z-0.3.10", "0.3.10")
+        up.rollback(ops=self.ops())
+        self.assertEqual(up.current_version(), "0.3.10")
+        self.assertEqual(os.listdir(f"{self.a}/var/backups"), [])
+
+    def test_a_planted_backup_is_never_restored(self):
+        self.old("20261201T010101Z-0.3.10", "0.3.10")
+        evil = os.path.join(self.tmp.name, "evil")
+        write(f"{evil}/app/VERSION", "6.6.6\n")
+        os.symlink(evil, f"{self.a}/var/backups/20261231T010101Z-0.3.10")          # newer, but a link
+        self.old("20261230T010101Z-0.3.10", "6.6.6")
+        os.chmod(f"{self.a}/var/backups/20261230T010101Z-0.3.10", 0o777)            # newer, but others can write it
+        up.rollback(ops=self.ops())
+        self.assertEqual(up.current_version(), "0.3.10")
+
+    def test_a_backup_owned_by_the_app_user_is_not_a_backup(self):
+        from unittest import mock
+        self.old("20261230T010101Z-0.3.10", "6.6.6")
+        up.root_dir()
+        real = os.lstat
+        fake = lambda p, *a, **k: (os.stat_result([*real(p)[:4], real(p).st_uid + 1, *real(p)[5:10]])
+                                   if "adopt-" in str(p) else real(p, *a, **k))
+        with mock.patch.object(up.os, "lstat", fake):
+            self.assertEqual(up.backups(), [])
+
+    def test_a_linked_state_directory_is_refused(self):
+        import shutil
+        shutil.rmtree(f"{self.a}/var/state")
+        write(f"{self.a}/etc/upgrade-keys/keep", "x")
+        up.P["state"] = f"{self.a}/var/share/state"
+        os.symlink(f"{self.a}/etc", f"{self.a}/var/share")
+        os.makedirs(f"{self.a}/etc/state")
+        write(f"{self.a}/etc/state/file", "x")
+        with self.assertRaises(up.UpgradeError):
+            up.apply(self.bundle, ops=self.ops())
+        self.assertEqual(self.calls, [])
+        self.assertEqual(open(f"{self.a}/etc/state/file").read(), "x")
 
 
 class MigrateTest(unittest.TestCase):

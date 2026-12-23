@@ -2483,16 +2483,6 @@
                 "operationId": "upgrade_upload_api_v2_upgrade_put",
                 "parameters": [
                     {
-                        "name": "force",
-                        "in": "query",
-                        "required": false,
-                        "schema": {
-                            "type": "boolean",
-                            "default": false,
-                            "title": "Force"
-                        }
-                    },
-                    {
                         "name": "ev2ahv_session",
                         "in": "cookie",
                         "required": false,

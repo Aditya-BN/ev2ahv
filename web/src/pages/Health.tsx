@@ -35,8 +35,8 @@ function UpgradeCard() {
   return (
     <div className="card">
       <h4 className="section">Upgrade</h4>
-      {up && !up.enabled ? <p className="muted">This appliance cannot upgrade from the UI yet; use <code>sudo ev2ahv-upgrade apply</code> once.</p> : (<>
-        <p className="muted">Upload an <code>ev2ahv-upgrade-&lt;version&gt;.tar.gz</code> bundle. The appliance checks every file (and the signature, if signing keys are installed), backs up the app and its data, installs, and restores the old version by itself if the new one does not start. The page reloads when the app is back.</p>
+      {up && !up.enabled ? <p className="muted">{up.reason}</p> : (<>
+        <p className="muted">Upload an <code>ev2ahv-upgrade-&lt;version&gt;.tar.gz</code> bundle. The appliance checks the signature and every file, backs up the app and its data, installs, and restores the old version by itself if the new one does not start. The page reloads when the app is back.</p>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <input type="file" accept=".tar.gz,.tgz,application/gzip" disabled={active || busy} onChange={(e) => setFile(e.target.files?.[0] || null)} />
           <button className="btn primary" disabled={!file || active || busy} onClick={send}>{busy ? 'Uploading…' : 'Upload and apply'}</button>

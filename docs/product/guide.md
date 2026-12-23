@@ -856,7 +856,7 @@ The support bundle (admin only, `Support bundle` in the left rail) is a ZIP with
 - Each instance gets its own SSH host keys, TLS key and secret key at first boot. The image holds no secrets except the documented initial passwords, which expire at first login. Auditing is on, the journal is persistent (200 MB cap), and login shells time out after 15 minutes.
 - The image was scanned with OpenSCAP CIS Level 1 (195 pass, 61 fail; each failure has a written reason, for example PAM hardening that could lock out the only administrator), trivy (no high or critical findings with fixes) and pip-audit (clean).
 
-**Upgrades** use bundles that the appliance verifies file by file. Bundles can be signed with an Ed25519 key. Once a public key sits in `/etc/ev2ahv/upgrade-keys/`, the appliance refuses unsigned bundles and bundles signed with any other key. With no key installed, unsigned bundles are accepted, so only the SHA-256 and manifest checks protect you. Ask your ev2ahv contact which public key belongs to your bundles. See chapter 11.
+**Upgrades** use bundles that the appliance verifies file by file. Bundles can be signed with an Ed25519 key. Once a public key sits in `/etc/ev2ahv/upgrade-keys/`, the appliance refuses unsigned bundles and bundles signed with any other key. With no key installed, the console page refuses uploads, and the command line installs only with `--allow-unsigned`, where the SHA-256 and manifest checks are all that protects you. Ask your ev2ahv contact which public key belongs to your bundles. See chapter 11.
 
 ## 10.6 Customer responsibilities
 
@@ -872,7 +872,7 @@ The support bundle (admin only, `Support bundle` in the left rail) is a ZIP with
 
 An upgrade replaces the application (and the Python environment when its requirements changed) and keeps all state: plans, environments, chunk records, users and secrets. You receive a file named `ev2ahv-upgrade-<version>.tar.gz` with a `.sha256` file. Do not upgrade while a migration step is running; the tool refuses to.
 
-**From the console (Health, Upgrade).** Upload the bundle. The application only stores it in a spool directory; a root-owned systemd path unit starts `ev2ahv-upgrade apply-request`, which copies the bundle out without following links, verifies it and applies it exactly as the command line does, and writes a status the page shows. The application restarts during the upgrade, and the page reloads when it is back.
+**From the console (Health, Upgrade).** This needs a signing key on the appliance (chapter 10). Upload the bundle. The application only stores it in a spool directory; a root-owned systemd path unit starts `ev2ahv-upgrade apply-request`, which copies the bundle out without following links, verifies it and applies it exactly as the command line does, and writes a status the page shows. The application restarts during the upgrade, and the page reloads when it is back.
 
 **From the command line** (as `admin`):
 
@@ -886,9 +886,9 @@ sudo ev2ahv-upgrade prune --keep 2 --dry-run
 
 What `apply` does:
 
-1. Checks every file against the bundle's manifest, and the signature if you installed signing keys (chapter 10).
-2. Refuses a downgrade (`--force` overrides) and refuses to run while a step is running.
-3. Stops the service. Saves the application, the Python environment (when it changes), the state directory and `ev2ahv.env` under `/var/lib/ev2ahv/backups/<UTC time>-<old version>/`.
+1. Checks every file against the bundle's manifest, and its signature (chapter 10). While no signing key is installed, add `--allow-unsigned` if you trust where the file came from.
+2. Refuses a downgrade (`--force` overrides, on the command line only) and refuses to run while a step is running.
+3. Stops the service. Saves the application, the Python environment (when it changes), the state directory and `ev2ahv.env` under `/var/lib/ev2ahv-upgrade/backups/<UTC time>-<old version>/`.
 4. Installs the new version and starts it. Runs database migrations at startup; a database newer than the application is refused.
 5. Waits until `/api/v2/appinfo` reports the new version, and reads the plans, VM list, environments, events and settings through the real API. If any of that fails, it restores everything and starts the old version.
 
@@ -916,7 +916,7 @@ The appliance stores state, not your data. The data copies are the staging vdisk
 
 If you want a faster recovery, state lives in `/var/lib/ev2ahv` (database, engine plans, chunk records, TLS files, SSH key) and `/etc/ev2ahv/instance.key`. Without the key the stored secrets cannot be decrypted. A backup of these two is secret material: it holds every credential you entered. Recovering a backup onto a fresh image is the intended route, but we have not tested it, and the staging vdisks would have to be reattached.
 
-The upgrade tool's own backups under `/var/lib/ev2ahv/backups/` protect against a failed upgrade, not against the loss of the VM.
+The upgrade tool's own backups under `/var/lib/ev2ahv-upgrade/backups/` protect against a failed upgrade, not against the loss of the VM.
 
 ## 11.4 Logs
 

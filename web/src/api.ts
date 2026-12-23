@@ -111,7 +111,7 @@ export class ApiError extends Error {
 
 const BASE = '/api/v2';
 export interface UpgradeState {
-  enabled: boolean; pending: boolean;
+  enabled: boolean; reason: string; pending: boolean;
   status: { state?: 'running' | 'done' | 'failed'; message?: string; by?: string; version?: string; from_version?: string; time?: number };
 }
 export const authEvents = new EventTarget();
@@ -200,8 +200,8 @@ export const api = {
   putSettings: (b: Partial<Settings>) => req<Settings>('PUT', '/settings', b),
   supportBundleUrl: () => `${BASE}/supportbundle`,
   upgradeStatus: () => req<UpgradeState>('GET', '/upgrade'),
-  uploadUpgrade: async (file: File, force = false): Promise<UpgradeState> => {
-    const res = await fetch(`${BASE}/upgrade${force ? '?force=true' : ''}`, {
+  uploadUpgrade: async (file: File): Promise<UpgradeState> => {
+    const res = await fetch(`${BASE}/upgrade`, {
       method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/octet-stream' }, body: file,
     });
     const text = await res.text();

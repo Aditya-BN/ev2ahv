@@ -11,6 +11,8 @@ DATA = os.path.expanduser(os.environ.get("EV2AHV_DATA", "~/.local/share/ev2ahv")
 TLS = os.path.join(DATA, "tls")
 BOOT_UUID = "/run/ev2ahv-boot/vm-uuid"
 SPOOL = os.path.join(DATA, "upgrade")          # D7: the app writes bundle.tar.gz + request.json; root applies
+UPGRADE_STATUS = "/var/lib/ev2ahv-upgrade/status.json"   # root writes it, where the app cannot
+UPGRADE_KEYS = "/etc/ev2ahv/upgrade-keys"
 MAX_BUNDLE = 512 << 20
 GiB = 1 << 30
 
@@ -151,25 +153,33 @@ def router(store, user, bump):
     # ---- D7: upgrade from the UI ----------------------------------------------
     def upgrade_state():
         st = {}
-        try:
-            with open(os.path.join(SPOOL, "status.json")) as fh:
-                st = json.load(fh)
-        except (OSError, ValueError):
-            pass
+        for f in (UPGRADE_STATUS, os.path.join(SPOOL, "status.json")):   # the second: written by a tool before 0.3.11
+            try:
+                with open(f) as fh:
+                    st = json.load(fh)
+                break
+            except (OSError, ValueError):
+                pass
         pending = os.path.exists(os.path.join(SPOOL, "request.json"))
-        return {"enabled": os.path.isdir(SPOOL), "pending": pending, "status": st}
+        reason = ""
+        if not os.path.isdir(SPOOL):
+            reason = "This appliance cannot upgrade from the UI yet. Run sudo ev2ahv-upgrade apply on the console once."
+        elif not has_upgrade_key():
+            reason = ("No signing key is installed, so an uploaded bundle cannot be verified. Install the key in "
+                      f"{UPGRADE_KEYS}, or upgrade with sudo ev2ahv-upgrade apply --allow-unsigned on the console.")
+        return {"enabled": not reason, "reason": reason, "pending": pending, "status": st}
 
     @r.get("/upgrade")
     def upgrade_status(who=Depends(user)):
         return upgrade_state()
 
     @r.put("/upgrade")
-    async def upgrade_upload(request: Request, force: bool = False, who=Depends(user)):
+    async def upgrade_upload(request: Request, who=Depends(user)):
         """Admin only (the role middleware refuses writes from viewers). Streams the bundle into the spool and asks
         ev2ahv-upgrade.path (root) to apply it. Root re-verifies everything; nothing here is trusted."""
-        if not os.path.isdir(SPOOL):
-            raise HTTPException(409, "This appliance cannot upgrade from the UI (no upgrade spool). Use ev2ahv-upgrade")
         cur = upgrade_state()
+        if not cur["enabled"]:
+            raise HTTPException(409, cur["reason"])
         if cur["pending"] or cur["status"].get("state") == "running":
             raise HTTPException(409, "An upgrade is already pending or running")
         part, final = os.path.join(SPOOL, "bundle.tar.gz.part"), os.path.join(SPOOL, "bundle.tar.gz")
@@ -187,13 +197,20 @@ def router(store, user, bump):
             raise HTTPException(400, "Empty or truncated upload")
         os.replace(part, final)
         with open(os.path.join(SPOOL, "request.json.tmp"), "w") as fh:
-            json.dump({"by": who, "force": bool(force), "bytes": size, "time": time.time()}, fh)
+            json.dump({"by": who, "bytes": size, "time": time.time()}, fh)
         os.replace(os.path.join(SPOOL, "request.json.tmp"), os.path.join(SPOOL, "request.json"))
-        store.event("warning", f"{who} uploaded an upgrade bundle ({size >> 20} MiB){' with force' if force else ''}; "
+        store.event("warning", f"{who} uploaded an upgrade bundle ({size >> 20} MiB); "
                     "the appliance applies it and restarts the app")
         return upgrade_state()
 
     return r
+
+
+def has_upgrade_key():
+    try:
+        return any(n.endswith(".pub") for n in os.listdir(UPGRADE_KEYS))
+    except OSError:
+        return False
 
 
 def pick_provider(providers, ref=None):

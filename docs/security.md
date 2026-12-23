@@ -133,7 +133,9 @@ So the 22 sysctl/module "fails" in the chroot scan are passes on a real instance
   sign: `python3 tools/make_bundle.py --sign /root/.config/ev2ahv/upgrade-signing/lab.key`.
 - To make a lab appliance require signed bundles, copy the public key to `/etc/ev2ahv/upgrade-keys/ev2ahv-lab.pub`
   (root, 0644). From then on unsigned bundles, and bundles signed with any other key, are refused. Not installed on any
-  appliance yet: adit's unsigned bundles would stop working.
+  appliance yet. Until it is, 0.3.11 and later upgrade only from the console, with `--allow-unsigned`.
+- **What root trusts**: a bundle holds code that root runs, and the app user is not root. So bundles are verified and
+  unpacked, and backups kept, in `/var/lib/ev2ahv-upgrade`, which only root can write. The app writes to its spool only.
 - **Production key**: comes later and is held by the owner, off the bastion. Customer appliances get only its public
   key; the lab key must never be installed on them.
 - Rotation: install the new public key next to the old one, sign with the new key, then remove the old public key.

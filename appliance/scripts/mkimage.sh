@@ -56,7 +56,9 @@ passwd -l root
 # CIS no_empty_passwords: no account may log in with an empty password (all accounts here have one or are locked)
 sed -i 's/ nullok\b//' /etc/pam.d/system-auth /etc/pam.d/password-auth
 install -d -m 0750 -o ev2ahv -g ev2ahv /var/lib/ev2ahv /var/lib/ev2ahv/tls /var/lib/ev2ahv/config /var/log/ev2ahv
-# D7: upgrade spool (the app writes, root applies) and trusted signing keys (empty: unsigned bundles allowed)
+# D7: upgrade spool (the app writes, root applies) and trusted signing keys (empty: the UI cannot upgrade, and
+# the console only with --allow-unsigned). ev2ahv-upgrade holds the scratch dirs, backups and status.json: root only.
+install -d -m 0755 -o root -g root /var/lib/ev2ahv-upgrade
 install -d -m 0770 -o ev2ahv -g ev2ahv /var/lib/ev2ahv/upgrade
 install -d -m 0755 /etc/ev2ahv/upgrade-keys
 install -d -m 0750 -o root -g ev2ahv /etc/ev2ahv

@@ -711,7 +711,8 @@ class UpgradeGuards(Sandbox):
         a = os.path.join(self.t, "appl")
         self.saved = dict(up.P)
         up.P.update(app=f"{a}/opt/app", venv=f"{a}/opt/venv", data=f"{a}/var", state=f"{a}/var/state",
-                    env=f"{a}/etc/ev2ahv.env", sock=f"{a}/run/app.sock", self=f"{a}/sbin/ev2ahv-upgrade")
+                    env=f"{a}/etc/ev2ahv.env", sock=f"{a}/run/app.sock", self=f"{a}/sbin/ev2ahv-upgrade",
+                    root=f"{a}/var-upgrade", keys=f"{a}/etc/upgrade-keys")
         self.a = a
         self.write(f"{a}/opt/app/VERSION", "0.2.0\n")
         self.write(f"{a}/opt/venv/bin/python", "venv")
@@ -738,26 +739,26 @@ class UpgradeGuards(Sandbox):
     def test_rm_tree_removes_managed_trees(self):
         up.rm_tree(up.P["venv"])
         self.assertFalse(os.path.exists(up.P["venv"]))
-        self.write(f"{self.a}/var/backups/x/f", "1")
-        up.rm_tree(f"{self.a}/var/backups/x")
-        self.assertFalse(os.path.exists(f"{self.a}/var/backups/x"))
+        self.write(f"{self.a}/var-upgrade/backups/x/f", "1")
+        up.rm_tree(f"{self.a}/var-upgrade/backups/x")
+        self.assertFalse(os.path.exists(f"{self.a}/var-upgrade/backups/x"))
         self.assertCanary()
 
     def test_restore_from_an_empty_or_bogus_backup_never_deletes_the_app(self):
-        os.makedirs(f"{self.a}/var/backups/empty")
+        os.makedirs(f"{self.a}/var-upgrade/backups/20261121T010101Z-0.1.0")
         with self.assertRaises(up.UpgradeError):
             up.rollback(self.ops)
         self.assertTrue(os.path.exists(f"{self.a}/opt/app/VERSION"))
         with mock.patch.object(up.shutil, "rmtree") as rmtree:
             for outside in (self.canary_dir, "/", ""):
                 with self.assertRaises(up.UpgradeError):
-                    up._restore(outside, self.ops)     # not inside <data>/backups
+                    up._restore(outside, self.ops)     # not inside <root>/backups
             rmtree.assert_not_called()
         self.assertTrue(os.path.exists(f"{self.a}/opt/app/VERSION"))
         self.assertCanary()
 
     def test_restore_with_a_backup_that_only_has_an_app_leaves_state_and_venv_alone(self):
-        self.write(f"{self.a}/var/backups/b1/app/VERSION", "0.1.0\n")
+        self.write(f"{self.a}/var-upgrade/backups/20261121T010101Z-0.1.0/app/VERSION", "0.1.0\n")
         up.rollback(self.ops)
         with open(f"{self.a}/opt/app/VERSION") as fh:
             self.assertEqual(fh.read(), "0.1.0\n")
@@ -767,7 +768,7 @@ class UpgradeGuards(Sandbox):
     def test_symlink_app_dir_is_not_followed_on_restore(self):
         shutil.rmtree(f"{self.a}/opt/app")
         os.symlink(self.canary_dir, f"{self.a}/opt/app")
-        self.write(f"{self.a}/var/backups/b1/app/VERSION", "0.1.0\n")
+        self.write(f"{self.a}/var-upgrade/backups/20261121T010101Z-0.1.0/app/VERSION", "0.1.0\n")
         with self.assertRaises(up.UpgradeError):
             up.rollback(self.ops)
         self.assertCanary()
@@ -807,10 +808,12 @@ class UpgradeGuards(Sandbox):
 
     def test_apply_cleans_only_its_scratch_dir_on_failure(self):
         junk = self.write(os.path.join(self.t, "notabundle"), "garbage")
+        up.root_dir("work")
         before = set(os.listdir(f"{self.a}/var"))
         with self.assertRaises(Exception):
-            up.apply(junk, ops=self.ops)
+            up.apply(junk, ops=self.ops, allow_unsigned=True)
         self.assertEqual(set(os.listdir(f"{self.a}/var")), before)
+        self.assertEqual(os.listdir(f"{self.a}/var-upgrade/work"), [])
         self.assertTrue(os.path.exists(f"{self.a}/opt/app/VERSION"))
 
 

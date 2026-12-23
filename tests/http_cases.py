@@ -1,6 +1,6 @@
 """HTTP tests of the real app through FastAPI's test client. Run by test_http.py in a process of its own, because api.py
 reads its mode and paths at import."""
-import os, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
 from fastapi.routing import APIRoute  # noqa: E402
@@ -91,9 +91,36 @@ class UploadTest(Base):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        old = appliance.SPOOL
-        self.addCleanup(lambda: setattr(appliance, "SPOOL", old))
-        appliance.SPOOL = os.path.join(self.tmp.name, "upgrade")
+        for name, sub in (("SPOOL", "upgrade"), ("UPGRADE_KEYS", "keys"), ("UPGRADE_STATUS", "root-status.json")):
+            self.addCleanup(setattr, appliance, name, getattr(appliance, name))
+            setattr(appliance, name, os.path.join(self.tmp.name, sub))
+        os.makedirs(appliance.UPGRADE_KEYS)
+        self.key = os.path.join(appliance.UPGRADE_KEYS, "owner.pub")
+        open(self.key, "w").close()
+
+    def test_no_upload_without_a_signing_key(self):
+        os.makedirs(appliance.SPOOL)
+        os.remove(self.key)
+        c = self.login("boss")
+        r = c.put("/api/v2/upgrade", content=b"x" * 4096)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("signing key", r.text)
+        self.assertEqual(os.listdir(appliance.SPOOL), [])
+        self.assertFalse(c.get("/api/v2/upgrade").json()["enabled"])
+
+    def test_the_page_cannot_ask_for_a_downgrade(self):
+        os.makedirs(appliance.SPOOL)
+        self.assertEqual(self.login("boss").put("/api/v2/upgrade?force=true", content=b"x" * 4096).status_code, 200)
+        with open(os.path.join(appliance.SPOOL, "request.json")) as fh:
+            self.assertNotIn("force", json.load(fh))
+
+    def test_status_written_by_root_wins_over_the_spool(self):
+        os.makedirs(appliance.SPOOL)
+        c = self.login("boss")
+        for f, st in ((os.path.join(appliance.SPOOL, "status.json"), "failed"), (appliance.UPGRADE_STATUS, "done")):
+            with open(f, "w") as fh:
+                json.dump({"state": st}, fh)
+            self.assertEqual(c.get("/api/v2/upgrade").json()["status"]["state"], st)
 
     def test_upload_reaches_the_spool_only_for_an_admin(self):
         body = b"x" * 4096
