@@ -77,6 +77,12 @@ class Grading(unittest.TestCase):
         self.assertEqual((s["Boot driver virtio_scsi for disk_bus scsi"], s["fstab references"]), ("FAIL", "FAIL"))
         self.assertEqual(statuses(guest.grade("linux", f, "pci", "bios"))["Boot driver virtio_blk for disk_bus pci"], "PASS")
 
+    def test_linux_root_device_by_name_fails(self):
+        f = dict(LIN_OK, root_bad=["root=/dev/sda2 in /proc/cmdline"])
+        self.assertEqual(statuses(guest.grade("linux", f, "scsi", "bios"))["Root device"], "FAIL")
+        f["root_bad"] = []
+        self.assertEqual(statuses(guest.grade("linux", f, "scsi", "bios"))["Root device"], "PASS")
+
     def test_unprepared_is_a_warning(self):
         f = dict(LIN_OK, prepared_at="")
         self.assertEqual(statuses(guest.grade("linux", f, "scsi", "bios"))["Prepared"], "WARN")

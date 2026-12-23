@@ -108,8 +108,12 @@ fi
 FSTAB_BAD=(); CRYPT_BAD=()
 while read -r src _; do FSTAB_BAD+=("$src"); done < <(awk '!/^[[:space:]]*#/ && NF>=2 && $1 ~ /^\/dev\/(sd|vd|hd|xvd|nvme)/' /etc/fstab 2>/dev/null)
 while read -r _ src _; do CRYPT_BAD+=("$src"); done < <(awk '!/^[[:space:]]*#/ && NF>=2 && $2 ~ /^\/dev\/(sd|vd|hd|xvd|nvme)/' /etc/crypttab 2>/dev/null)
-for g in /etc/default/grub /proc/cmdline; do
-  grep -oE 'root=/dev/(sd|vd|hd|xvd)[a-z0-9]*' "$g" 2>/dev/null | while read -r r; do echo "[WARN] $g has $r"; done
+# The root device the kernel is told to use: now, and after the next grub2-mkconfig. A name that changes on AHV means the
+# VM does not boot at all, so this is graded like fstab.
+ROOT_BAD=()
+for g in "${EV2AHV_CMDLINE:-/proc/cmdline}" /etc/default/grub; do   # the override is for tests
+  while read -r r; do ROOT_BAD+=("$r in $g"); echo "[WARN] $g has $r"; done \
+    < <(grep -v '^[[:space:]]*#' "$g" 2>/dev/null | grep -oE '\broot="?/dev/(sd|vd|hd|xvd|nvme)[a-z0-9]*' | tr -d '"' | sort -u)
 done
 LVMDEV=false
 if [ -s /etc/lvm/devices/system.devices ]; then
@@ -196,7 +200,7 @@ PREPARED_AT=""
 [ "$MODE" = prep ] && PREPARED_AT=$NOW
 INITRD_JSON="\"image\":$(js "$(initrd_for "$KVER")"),\"readable\":$(jbool $INITRD_OK)"
 for m in $VIRTIO; do v=false; has_mod "$m" && v=true; INITRD_JSON+=",\"$m\":$(jbool $v)"; echo "[info] $m at boot: $v"; done
-JSON="{\"version\":2,\"mode\":\"$MODE\",\"time\":\"$NOW\",\"host\":$(js "$(hostname)"),\"os\":$(js "${PRETTY_NAME:-unknown}"),\"kernel\":$(js "$KVER"),\"firmware\":\"$FIRMWARE\",\"on_ahv\":$ON_AHV,\"initramfs\":{$INITRD_JSON},\"fstab_bad\":$(jarr "${FSTAB_BAD[@]}"),\"crypttab_bad\":$(jarr "${CRYPT_BAD[@]}"),\"lvm_devices_file\":$LVMDEV,\"nics\":[$NICS_JSON],\"route\":$(js "$ROUTE"),\"dns\":$(jarr "${DNS[@]}"),\"stratus\":$(jarr "${STRATUS[@]}"),\"prepared_at\":$(js "$PREPARED_AT"),\"changes\":$(jarr "${CHANGES[@]}"),\"problems\":$(jarr "${PROBLEMS[@]}")}"
+JSON="{\"version\":2,\"mode\":\"$MODE\",\"time\":\"$NOW\",\"host\":$(js "$(hostname)"),\"os\":$(js "${PRETTY_NAME:-unknown}"),\"kernel\":$(js "$KVER"),\"firmware\":\"$FIRMWARE\",\"on_ahv\":$ON_AHV,\"initramfs\":{$INITRD_JSON},\"fstab_bad\":$(jarr "${FSTAB_BAD[@]}"),\"crypttab_bad\":$(jarr "${CRYPT_BAD[@]}"),\"root_bad\":$(jarr "${ROOT_BAD[@]}"),\"lvm_devices_file\":$LVMDEV,\"nics\":[$NICS_JSON],\"route\":$(js "$ROUTE"),\"dns\":$(jarr "${DNS[@]}"),\"stratus\":$(jarr "${STRATUS[@]}"),\"prepared_at\":$(js "$PREPARED_AT"),\"changes\":$(jarr "${CHANGES[@]}"),\"problems\":$(jarr "${PROBLEMS[@]}")}"
 [ "$MODE" = prep ] && { umask 077; echo "$JSON" > "$D/prep.json"; }
 [ "$MODE" = cleanup ] && { umask 077; echo "$JSON" > "$D/cleanup.json"; }
 echo "EV2AHV-JSON:$JSON"

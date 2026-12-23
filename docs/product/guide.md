@@ -541,7 +541,7 @@ Prep-check runs when the plan starts and again as the first step of every cutove
 | Writer VM, Writer ssh and helper | The appliance can hot-add and write staging disks |
 | Source disk | Each disk is readable on the node |
 
-**Guest checks, Linux.** Boot driver for the chosen bus in the initramfs; `virtio_pci`; `fstab` and `crypttab` use UUID, label or LVM, not device names; the LVM devices file; each NIC pinned by MAC or matched by MAC; firmware equals the plan's; Stratus packages present (WARN, removed by cleanup); prepared.
+**Guest checks, Linux.** Boot driver for the chosen bus in the initramfs; `virtio_pci`; `fstab`, `crypttab` and the kernel's `root=` use UUID, label or LVM, not device names; the LVM devices file; each NIC pinned by MAC or matched by MAC; firmware equals the plan's; Stratus packages present (WARN, removed by cleanup); prepared.
 
 **Guest checks, Windows.** Boot driver for the chosen bus is boot-start and in use by a device; `vioscsi` staged for conversion; `netkvm` present; SAN policy; the network re-apply task saved every static adapter; firmware; Stratus software (WARN); prepared.
 
@@ -555,6 +555,7 @@ Prep-check runs when the plan starts and again as the first step of every cutove
 | Boot driver (Windows, missing) or network driver netkvm | The driver is not installed: the VM would stop with INACCESSIBLE_BOOT_DEVICE, or have no network | Provide the virtio-win ISO and run preparation |
 | Network re-apply | The static IP would be lost on AHV | Run preparation again; check the startup task exists |
 | Boot driver virtio_scsi or virtio_blk (Linux) | The initramfs lacks the driver | Run preparation (it rebuilds the initramfs); check `dracut` output in the log |
+| Root device | The kernel is started with a name such as `root=/dev/sda2`, which changes on AHV, so the VM would not boot | Set `root=UUID=...` in `/etc/default/grub` and the boot entries (`grubby --update-kernel=ALL --args`), reboot once to prove it, and run the check again |
 | fstab references | Device names such as `/dev/vdb1` change on AHV | Change them to UUID or LABEL entries and run the check again |
 | NIC bound to its name | The NetworkManager profile names `ens3f0`, which is `ens3` on AHV | Run preparation; it pins the name by MAC |
 | PCI to SCSI conversion (Windows) | In manual mode without WinRM credentials the conversion is skipped, and the VM stays on PCI | Give the appliance WinRM credentials, or accept PCI and convert later |

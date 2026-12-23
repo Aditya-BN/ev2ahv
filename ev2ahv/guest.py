@@ -104,6 +104,10 @@ def grade_linux(f, bus, firmware):
             out.append(_item("virtio_net at boot", WARN, "loads from the root filesystem, fine unless root is on the network"))
     out.append(_item("fstab references", FAIL if f.get("fstab_bad") else PASS,
                      f"device names that change on AHV: {f['fstab_bad']}" if f.get("fstab_bad") else "UUID, LABEL or LVM"))
+    if "root_bad" in f:
+        out.append(_item("Root device", FAIL if f["root_bad"] else PASS,
+                         f"the kernel is told to use a device name that changes on AHV: {f['root_bad']}. Use root=UUID=..., "
+                         "see blkid" if f["root_bad"] else "UUID, LABEL or LVM"))
     if f.get("crypttab_bad"):
         out.append(_item("crypttab references", FAIL, f"device names that change on AHV: {f['crypttab_bad']}"))
     if f.get("lvm_devices_file"):

@@ -6,7 +6,7 @@ catastrophic if a guard were ever broken (a work dir of "/"), `rm` is replaced b
 only fail, never delete. No test touches the lab: no Prism, no everRun, no /var/tmp/ev2ahv-*, no ~/.config/ev2ahv.
 Tests that need root or docker skip with a reason when it is missing.
 """
-import copy, importlib.machinery, importlib.util, io, json, os, shutil, subprocess, sys, tarfile, tempfile, unittest
+import copy, importlib.machinery, importlib.util, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -353,6 +353,29 @@ class PrepLinux(Sandbox):
         self.assertNotIn("remove everrun-agent kernel-everrun", out)
 
 
+class PrepLinuxRoot(Sandbox):
+    CASES = {   # kernel command line, /etc/default/grub -> what the check reports
+        "sd": ("BOOT_IMAGE=/vmlinuz root=/dev/sda2 ro quiet", "", ["root=/dev/sda2 in /cmd"]),
+        "vd": ("root=/dev/vda1 ro", "", ["root=/dev/vda1 in /cmd"]),
+        "nvme": ("ro root=/dev/nvme0n1p3", "", ["root=/dev/nvme0n1p3 in /cmd"]),
+        "uuid": ("root=UUID=0a1b-2c ro", 'GRUB_CMDLINE_LINUX="crashkernel=auto"', []),
+        "lvm": ("root=/dev/mapper/rl-root ro rd.lvm.lv=rl/root", "", []),
+        "next": ("root=UUID=0a1b-2c ro", 'GRUB_CMDLINE_LINUX="root=/dev/xvda1 quiet"', ["root=/dev/xvda1 in /etc/default/grub"]),
+        "other": ("root=UUID=0a1b-2c nfsroot=/dev/sda1", '#GRUB_CMDLINE_LINUX="root=/dev/sda1"', []),
+    }
+
+    @NEED_DOCKER
+    def test_root_device_cases(self):
+        script = "export EV2AHV_CMDLINE=/cmd; mkdir -p /etc/default\n" + "".join(
+            f"echo {shlex.quote(cmd)} > /cmd; echo {shlex.quote(grub)} > /etc/default/grub\n"
+            f"echo {name} $(bash /repo/prep/prep-linux.sh | sed -n 's/^EV2AHV-JSON://p')\n"
+            for name, (cmd, grub, _) in self.CASES.items())
+        r = subprocess.run(["docker", "run", "--rm", "-v", f"{ROOT}:/repo:ro", DOCKER_PY, "bash", "-c", script],
+                           capture_output=True, text=True, timeout=300)
+        got = {n: json.loads(j)["root_bad"] for n, j in (line.split(" ", 1) for line in r.stdout.splitlines())}
+        self.assertEqual(got, {n: c[2] for n, c in self.CASES.items()}, r.stderr)
+
+
 class FirstBoot(Sandbox):
     @NEED_DOCKER
     def test_initialised_appliance_keeps_its_ssh_host_keys(self):
@@ -379,6 +402,19 @@ class PowerShellGuard(Sandbox):
                                       capture_output=True, text=True, timeout=300)
             return run
         self.skipTest("neither pwsh nor the mcr.microsoft.com/powershell image is available")
+
+    LOAD = ("$ast=[System.Management.Automation.Language.Parser]::ParseFile('/repo/prep/prep-windows.ps1',[ref]$null,[ref]$null);"
+            "$fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq '%s'},$true);"
+            "Invoke-Expression $fn.Extent.Text;")
+
+    def test_an_installer_that_leaves_a_process_behind_does_not_hang_the_cleanup(self):
+        r = self.runner()(self.LOAD % "Invoke-Setup" + "$t=[Diagnostics.Stopwatch]::StartNew();"
+                          "\"rc=$(Invoke-Setup 'bash' '-c \"sleep 60 & exit 7\"')\";"
+                          "\"slow=$($null -eq (Invoke-Setup 'sleep' '60' 1))\"; \"quick=$($t.Elapsed.TotalSeconds -lt 30)\"")
+        self.assertEqual(r.stdout.split(), ["rc=7", "slow=True", "quick=True"], r.stderr)
+        with open(os.path.join(ROOT, "prep", "prep-windows.ps1"), encoding="utf-8") as fh:
+            code = [line.split("#")[0] for line in fh]
+        self.assertEqual([c for c in code if re.search(r"Start-Process.*-Wait\b", c)], [])
 
     def test_hostile_paths(self):
         run = self.runner()

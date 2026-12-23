@@ -50,6 +50,14 @@ function Invoke-OwnedTreeDelete([string]$Path, [string]$Leaf) {
     if ((Get-Item -LiteralPath $full -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "refusing to delete '$full': it is a junction or symlink" }
     Remove-Item -LiteralPath $full -Recurse -Force
 }
+# Runs an installer and returns its exit code, or $null when it is still running after $Seconds. Not Start-Process
+# -Wait: that also waits for every process the installer leaves behind (NGT starts services), and then never returns.
+function Invoke-Setup([string]$File, [string]$Arguments, [int]$Seconds = 1200) {
+    $p = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+    $null = $p.Handle   # Windows PowerShell only keeps the exit code of a process whose handle was opened
+    if ($p.WaitForExit($Seconds * 1000)) { return $p.ExitCode }
+    return $null
+}
 function Change($m) { $script:Facts.changes += $m; Write-Host "[CHG ] $m" }
 function Problem($m) { $script:Facts.problems += $m; Write-Host "[PROB] $m" }
 function Emit {
@@ -328,8 +336,9 @@ switch ($Mode) {
         foreach ($app in $apps) {
             if ($DryRun) { Say "[dry-run] would uninstall $($app.DisplayName) ($($app.PSChildName))"; continue }
             if ($app.PSChildName -match '^\{[0-9A-Fa-f-]+\}$') {
-                $p = Start-Process msiexec.exe -ArgumentList "/x $($app.PSChildName) /qn /norestart" -Wait -PassThru
-                if ($p.ExitCode -in 0, 3010) { Change "uninstalled $($app.DisplayName)" } else { Problem "msiexec exit $($p.ExitCode) for $($app.DisplayName)" }
+                $rc = Invoke-Setup 'msiexec.exe' "/x $($app.PSChildName) /qn /norestart"
+                if ($null -eq $rc) { Problem "uninstalling $($app.DisplayName) did not finish in 20 minutes" }
+                elseif ($rc -in 0, 3010) { Change "uninstalled $($app.DisplayName)" } else { Problem "msiexec exit $rc for $($app.DisplayName)" }
             } else { Problem "remove by hand: $($app.DisplayName)" }
         }
         if ($InstallNgt) {
@@ -337,8 +346,9 @@ switch ($Mode) {
             if (-not $cd) { Problem 'NGT ISO is not attached' }
             elseif ($DryRun) { Say "[dry-run] would install Nutanix Guest Tools from $($cd.DriveLetter):" }
             else {
-                $p = Start-Process "$($cd.DriveLetter):\setup.exe" -ArgumentList '/quiet ACCEPTEULA=yes /norestart' -Wait -PassThru
-                if ($p.ExitCode -in 0, 3010) { Change "installed Nutanix Guest Tools (exit $($p.ExitCode))" } else { Problem "NGT setup exit $($p.ExitCode)" }
+                $rc = Invoke-Setup "$($cd.DriveLetter):\setup.exe" '/quiet ACCEPTEULA=yes /norestart'
+                if ($null -eq $rc) { Problem 'NGT setup did not finish in 20 minutes' }
+                elseif ($rc -in 0, 3010) { Change "installed Nutanix Guest Tools (exit $rc)" } else { Problem "NGT setup exit $rc" }
             }
         }
         $Facts.ghost_nics_left = @(Get-PnpDevice -Class Net -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Unknown' -and $_.InstanceId -like 'PCI\*' }).Count
