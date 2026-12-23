@@ -12,7 +12,10 @@ SCRIPT = textwrap.dedent("""
     from fastapi import HTTPException
     from ev2ahv_server import api
     launched = []
-    api.worker.launch = lambda plan, vm, steps, on_done, force=False: launched.append((vm["id"], steps, on_done))
+    def launch(plan, vm, steps, on_done, force=False):
+        launched.append((vm["id"], steps, on_done))
+        api.worker.jobs[(plan["id"], vm["id"])] = {"action": steps[0], "proc": None, "cancelled": False}
+    api.worker.launch = launch
     vm = lambda i, s: {"id": i, "name": "ev2ahv-" + i, "status": s, "checks": []}
     doc = {"id": "p1", "name": "p", "created_by": "t", "created_at": 1.0, "started_at": 2.0, "prep": {},
            "schedule": {}, "vms": [vm("a", "Ready to Cutover"), vm("b", "Completed"), vm("c", "Queued")]}
@@ -38,6 +41,7 @@ SCRIPT = textwrap.dedent("""
     # ... and deletes it once every VM reported clean (the job callback runs inside the worker's plan update)
     for vid, _, cb in launched:
         api.worker._update("p1", vid, lambda p, v, cb=cb: cb(p, v, {}))
+        del api.worker.jobs[("p1", vid)]
     api.worker.tick()
     assert api.store.get("plan", "p1") is None
     assert any("deleted after its staging disks were removed" in e["message"] for e in api.store.events(20))

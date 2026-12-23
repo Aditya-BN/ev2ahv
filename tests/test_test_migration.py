@@ -1,5 +1,5 @@
 """D8d: test migration clones the staging disks into <target>-test on the test subnet (fakes, no Prism)."""
-import os, sys, tempfile, unittest
+import os, sys, tempfile, threading, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ev2ahv import target  # noqa: E402
 from ev2ahv.state import State  # noqa: E402
@@ -87,6 +87,34 @@ class TestMigrationTest(unittest.TestCase):
         self.assertIn("ev2ahv-x-test", p.extra_owned)
         self.assertEqual(self.state.get("test_vm"), "test-vm-1")
         self.assertEqual(m.p["target"]["vm_name"], "ev2ahv-x")                   # the real plan is untouched
+
+    def test_nobody_can_rescan_while_the_disks_are_cloned(self):
+        """Another VM's seed rescans when it adds its disk, and that brings an offline disk back."""
+        def other_vm():
+            try:
+                with target.disk_lock(timeout=0.3):
+                    got.append("rescanned")
+            except RuntimeError:
+                got.append("waits")
+
+        def create_vm(payload):
+            t = threading.Thread(target=other_vm)
+            t.start()
+            t.join()
+            self.assertEqual(m._writer.offlined, ["/dev/vda", "/dev/vdb"])
+            return "vm-1"
+        got, p = [], FakePrism()
+        m = migration(p, self.state)
+        p.create_vm = create_vm
+        m.test()
+        self.state.set("cutover_step", "quiesced")          # the cutover, resumed after a restart before the clone
+        m._writer.offlined.clear()
+        m.source_stopped, m.create_plan = lambda: True, lambda: m.p
+        m.p["sync"] = {}
+        p.power = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt)       # far enough
+        with self.assertRaises(KeyboardInterrupt):
+            m.cutover()
+        self.assertEqual(got, ["waits", "waits"])
 
     def test_refuses_without_a_test_subnet_and_never_uses_the_plan_subnet(self):
         """D30b: the old fallback put the clone on the production subnet, next to the running source."""

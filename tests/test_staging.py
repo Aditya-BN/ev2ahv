@@ -1,6 +1,6 @@
 """Staging disks: a step must always get the disk it added, whatever other steps do to the writer at the same time,
 and an attach that fails or is killed must not leave a disk behind."""
-import json, os, signal, subprocess, sys, tempfile, threading, time, unittest
+import fnmatch, json, os, signal, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE), os.path.join(os.path.dirname(HERE), "server")]
@@ -180,6 +180,16 @@ class SeedQueue(unittest.TestCase):
         def launch(p, v, steps, done, force=False):
             w.jobs[(p["id"], v["id"])] = {"action": steps[0], "proc": None, "cancelled": False}
         w.launch, w._follow_policy = launch, lambda *a: None
+
+        class Jobs(dict):       # a job thread changes it at any moment
+            def __contains__(s, k):
+                self.assertTrue(w.lock._is_owned())
+                return dict.__contains__(s, k)
+
+            def values(s):
+                self.assertTrue(w.lock._is_owned())
+                return dict.values(s)
+        w.jobs = Jobs()
         w.tick()
         w.tick()
         actions = {k[1]: j["action"] for k, j in w.jobs.items()}
@@ -208,6 +218,24 @@ class UnknownDisks(Base):
             self.w.put(None, 20)
         got = appliance.unknown_disks(self.w.vm("vm"), [{"id": "p1", "vms": [{"id": "v"}, {"id": "never-started"}]}])
         self.assertEqual([(d["id"], d["engine_plan"]) for d in got], [("id-3", "ui-deleted-v"), ("id-4", None)])
+        with mock.patch.object(appliance, "system_slots", lambda: {("SCSI", 3)}):       # what the guest itself knows
+            got = appliance.unknown_disks(self.w.vm("vm"), [])
+        self.assertEqual([d["id"] for d in got], ["id-1", "id-2", "id-3"])
+
+    def test_the_system_disk_as_the_guest_sees_it(self):
+        from ev2ahv_server import appliance
+        f = os.path.join(self.d, "system-disks")
+        with open(f, "w") as fh:
+            fh.write("NFS_1_a\nsdc\n")
+        links = {"/dev/disk/by-id/scsi-1NUTANIX_NFS_1_a": "/dev/sdb",
+                 "/sys/block/sdb/device": "/sys/devices/pci0000:00/0000:00:05.0/virtio2/host0/target0:0:2/0:0:2:0",
+                 "/sys/block/sdc/device": "/sys/devices/pci0000:00/0000:00:01.1/ata1/host1/target1:0:0/1:0:0:0"}
+        with mock.patch.object(appliance, "SYSTEM_DISKS", f), \
+                mock.patch.object(appliance.glob, "glob", lambda p: [k for k in links if fnmatch.fnmatch(k, p)]), \
+                mock.patch.object(appliance.os.path, "realpath", lambda p: links.get(p, p)):
+            self.assertEqual(appliance.system_slots(), {("SCSI", 2)})
+        with mock.patch.object(appliance, "SYSTEM_DISKS", f + ".gone"):
+            self.assertEqual(appliance.system_slots(), set())
 
 
 if __name__ == "__main__":

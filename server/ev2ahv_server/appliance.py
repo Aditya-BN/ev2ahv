@@ -11,6 +11,7 @@ from ev2ahv.transport import BlockdTransport  # noqa: E402
 DATA = os.path.expanduser(os.environ.get("EV2AHV_DATA", "~/.local/share/ev2ahv"))
 TLS = os.path.join(DATA, "tls")
 BOOT_UUID = "/run/ev2ahv-boot/vm-uuid"
+SYSTEM_DISKS = "/run/ev2ahv-boot/system-disks"
 SPOOL = os.path.join(DATA, "upgrade")          # D7: the app writes bundle.tar.gz + request.json; root applies
 UPGRADE_STATUS = "/var/lib/ev2ahv-upgrade/status.json"   # root writes it, where the app cannot
 UPGRADE_KEYS = "/etc/ev2ahv/upgrade-keys"
@@ -209,6 +210,24 @@ def router(store, user, bump):
     return r
 
 
+def system_slots():
+    """SCSI indexes, as Prism counts them, of the disks this appliance booted from (recorded by blockd at boot). Prism
+    does not know the serials the guest sees, but the slot is the same on both sides."""
+    out = set()
+    try:
+        with open(SYSTEM_DISKS) as fh:
+            names = fh.read().split()
+    except OSError:
+        return out
+    for n in names:
+        links = glob.glob(f"/dev/disk/by-id/scsi-*NUTANIX_*{glob.escape(n)}")
+        dev = os.path.realpath(f"/sys/block/{os.path.basename(os.path.realpath(links[0])) if links else n}/device")
+        m = re.fullmatch(r"\d+:0:(\d+):0", os.path.basename(dev))
+        if m and "/virtio" in dev:
+            out.add(("SCSI", int(m.group(1))))
+    return out
+
+
 def unknown_disks(vm, plans):
     """Disks on this appliance that no plan in the list knows: left by an old crash or a deleted plan, or added by hand.
     Report only; whoever reads it decides."""
@@ -228,11 +247,11 @@ def unknown_disks(vm, plans):
     disks = vm.get("disks") or []
     addr = lambda d: (d["diskAddress"]["busType"], d["diskAddress"]["index"])
     boot = ((vm.get("bootConfig") or {}).get("bootDevice") or {}).get("diskAddress") or {}
-    system = (boot["busType"], boot["index"]) if "index" in boot else min(map(addr, disks), default=None)
+    system = system_slots() or {(boot["busType"], boot["index"]) if "index" in boot else min(map(addr, disks), default=None)}
     return [{"id": d["extId"], "address": "{}.{}".format(*addr(d)),
              "size_bytes": (d.get("backingInfo") or {}).get("diskSizeBytes") or 0,
              "engine_plan": os.path.basename(owner[d["extId"]]) if d["extId"] in owner else None}
-            for d in disks if addr(d) != system and d["extId"] not in busy and owner.get(d["extId"]) not in listed]
+            for d in disks if addr(d) not in system and d["extId"] not in busy and owner.get(d["extId"]) not in listed]
 
 
 def has_upgrade_key():

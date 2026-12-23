@@ -231,6 +231,28 @@ class CancelledTest(PlanBase):
         self.assertIn("staging disks", r.text)
         self.assertIsNotNone(api.store.get("plan", pid))
 
+    def test_a_plan_whose_cleanup_failed_can_be_deleted_again(self):
+        pid = self.create("wave1", "db", "prod-db")
+        for vid in ("db", "prod-db"):
+            self.set(pid, vid, status="Ready to Cutover", last_sync_at=time.time())
+            State(os.path.join(self.folder(pid, vid), "state.db")).close()
+        started = []
+        with mock.patch.object(api.worker, "launch", lambda p, v, steps, done, **k: started.append((v["id"], steps[0]))):
+            self.assertEqual(self.c.delete(f"/api/v2/plans/{pid}?cleanup=true").status_code, 200)
+            self.set(pid, "db", cleanup_pending=None, cleaned=True)                                      # this one worked
+            self.set(pid, "prod-db", status="Failed", fail_from="Ready to Cutover", error="cleanup-staging: Prism is away")
+            api.worker.tick()
+            p = api.store.get("plan", pid)
+            self.assertEqual([v["status"] for v in p["vms"]], ["Cancelled"] * 2)        # and nothing syncs to half a set
+            self.assertFalse(p.get("deleting"))
+            api.worker.tick()
+            started.clear()
+            self.assertEqual(self.c.delete(f"/api/v2/plans/{pid}?cleanup=true").status_code, 200)
+            self.assertEqual(started, [("prod-db", "cleanup-staging")])
+            self.set(pid, "prod-db", cleanup_pending=None, cleaned=True)
+            api.worker.tick()
+        self.assertIsNone(api.store.get("plan", pid))
+
     def test_the_same_for_a_plan_file_that_has_its_own_name(self):
         pid = self.create("wave1")
         self.set(pid, status="Cancelled")
@@ -323,6 +345,21 @@ class LostUpdateTest(PlanBase):
         for change, secret in ((ldap, {"bind_password": "x"}), (smtp, {"password": "x"})):
             self.assertEqual([change("one", **secret), change("one"), change("two"), change("two", **secret)],
                              [200, 200, 422, 200])
+        for change in (dict(port=2525), dict(tls="none")):          # same server, but in clear text or to another service
+            self.assertEqual(smtp("two", **change), 422, change)
+        for change in (dict(start_tls=True), dict(verify_tls=False), dict(ca_file="/tmp/x")):
+            self.assertEqual(ldap("two", **change), 422, change)
+        self.assertEqual(ldap("two", verify_tls=True, start_tls=False), 200)        # the defaults, only spelled out
+
+    def test_a_guest_password_never_follows_a_new_guest_address(self):
+        at = lambda ip: {"vm_settings": {"db": {"guest_address": ip}}}
+        for kind in ("windows", "linux"):
+            prep = lambda pw: {"prep": {"mode": "automatic", f"{kind}_password": pw}}
+            pid = self.create("w-" + kind, **at("192.0.2.5"), **prep("pw-1"))
+            put = lambda **kw: self.edit(pid, "w-" + kind, **kw).status_code
+            self.assertEqual([put(**at("192.0.2.5")), put(**at("192.0.2.66")), put(**at("192.0.2.66"), **prep("pw-2")), put()],
+                             [200, 400, 200, 200])
+            self.assertEqual(put(**at("192.0.2.77")), 400)      # not in two steps either
 
     def after_the_list_is_read(self, fn):
         """fn runs right after the worker's tick read all plans, so the tick works with an old copy."""

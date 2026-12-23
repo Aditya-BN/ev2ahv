@@ -1,5 +1,5 @@
 """Migration report (HTML / CSV, redaction, timeline) and notifications (fake SMTP and webhook servers)."""
-import base64, csv, io, json, os, re, socketserver, subprocess, sys, tempfile, textwrap, threading, time, unittest
+import base64, csv, io, json, os, re, socket, socketserver, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -132,7 +132,10 @@ class FakeSmtpHandler(socketserver.StreamRequestHandler):
 class Hook(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.server.fails > 0:
+        if getattr(self.server, "redirect", None):
+            self.send_response(302)
+            self.send_header("Location", self.server.redirect)
+        elif self.server.fails > 0:
             self.server.fails -= 1
             self.send_response(500)
         else:
@@ -188,6 +191,32 @@ class NotifyTest(unittest.TestCase):
         res = dict(notify.deliver(self.store, "ready", "p", "v"))
         self.assertIn("refusing to send to 127.0.0.1", res["webhook"])
         self.assertEqual(self.hook.got, [])
+
+    def test_a_redirect_is_never_followed(self):
+        """An ftp:// redirect would go around _connect."""
+        ftp = socket.socket()
+        self.addCleanup(ftp.close)
+        ftp.bind(("127.0.0.1", 0))
+        ftp.listen()
+        ftp.settimeout(0.3)
+        self.allow_loopback()
+        self.store.set_secret(notify.SECRET_URL, f"http://127.0.0.1:{self.hook.server_address[1]}/hook")
+        for to in (f"ftp://127.0.0.1:{ftp.getsockname()[1]}/x", "file:///etc/hostname", "http://192.0.2.7/"):
+            self.hook.redirect = to
+            self.assertIn("HTTP Error 302", dict(notify.deliver(self.store, "ready", "p", "v"))["webhook"])
+        with self.assertRaises(OSError):
+            ftp.accept()
+        self.assertEqual(sorted(k for k in notify._opener().handle_open), ["http", "https", "unknown"])
+
+    def test_the_error_does_not_tell_which_local_ports_are_open(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            closed = s.getsockname()[1]
+        said = set()
+        for port in (closed, self.hook.server_address[1]):
+            self.store.set_secret(notify.SECRET_URL, f"http://127.0.0.1:{port}/hook")
+            said.add(dict(notify.deliver(self.store, "ready", "p", "v"))["webhook"])
+        self.assertEqual(len(said), 1, said)
 
     def configure(self, **kw):
         self.allow_loopback()

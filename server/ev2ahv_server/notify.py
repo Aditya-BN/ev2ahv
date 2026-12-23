@@ -60,9 +60,10 @@ def save(store, doc_cfg, incoming):
     pw = (incoming.get("smtp") or {}).get("password")
     if pw:
         store.set_secret(SECRET_PW, str(pw))
-    elif out["smtp"]["host"] != ((doc_cfg or {}).get("smtp") or {}).get("host", "") and out["smtp"]["host"] \
-            and store.secret(SECRET_PW):
-        raise NotifyError("The SMTP server changed. Enter its password again")
+    elif out["smtp"]["host"] and store.secret(SECRET_PW):
+        old = {**DEFAULTS["smtp"], **((doc_cfg or {}).get("smtp") or {})}
+        if any(out["smtp"][k] != old[k] for k in ("host", "port", "tls")):
+            raise NotifyError("The SMTP server, port or encryption changed. Enter the password again")
     url = (incoming.get("webhook") or {}).get("url")
     if url is not None:
         url = str(url).strip()
@@ -140,14 +141,19 @@ def own_address(host):
         return False            # a name
 
 
-def _connect(*a, **kw):
-    """Checks the address actually connected to, so a changed DNS answer or a redirect does not get around it."""
-    s = socket.create_connection(*a, **kw)
-    ip = s.getpeername()[0]
-    if blocked(ip):
-        s.close()
-        raise NotifyError(f"refusing to send to {ip}")
-    return s
+def _connect(address, *a, **kw):
+    """Looks the name up once, checks every answer, and only then connects, to a checked address: the error must not
+    tell which ports of the appliance itself are open."""
+    ips = [x[4][0] for x in socket.getaddrinfo(*address, type=socket.SOCK_STREAM)]
+    for ip in ips:
+        if blocked(ip):
+            raise NotifyError(f"refusing to send to {ip}")
+    for n, ip in enumerate(ips, 1):
+        try:
+            return socket.create_connection((ip, address[1]), *a, **kw)
+        except OSError:
+            if n == len(ips):
+                raise
 
 
 class _Http(http.client.HTTPConnection):
@@ -172,10 +178,20 @@ class _HttpsHandler(urllib.request.HTTPSHandler):
         return self.do_open(_Https, req, context=ssl.create_default_context())
 
 
+def _opener():
+    """Only plain HTTP and HTTPS through _connect. build_opener() would add ftp, proxies and redirects. A redirect is an
+    error here: following one turns the POST into a GET, and the notification would be lost without a word."""
+    o = urllib.request.OpenerDirector()
+    for h in (_HttpHandler, _HttpsHandler, urllib.request.UnknownHandler, urllib.request.HTTPDefaultErrorHandler,
+              urllib.request.HTTPErrorProcessor):
+        o.add_handler(h())
+    return o
+
+
 def _send_webhook(url, payload):
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json",
                                                                      "User-Agent": "ev2ahv"}, method="POST")
-    with urllib.request.build_opener(_HttpHandler, _HttpsHandler).open(req, timeout=TIMEOUT) as r:
+    with _opener().open(req, timeout=TIMEOUT) as r:
         if r.status >= 300:
             raise RuntimeError(f"webhook answered HTTP {r.status}")
 

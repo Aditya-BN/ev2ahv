@@ -1,6 +1,6 @@
 """The migration workflow. Every step is idempotent and records progress in SQLite.
 The source is only ever read, stopped and started. It is never modified or deleted."""
-import base64, copy, fcntl, logging, os, re, shlex, socket, subprocess, time
+import base64, contextlib, copy, fcntl, logging, os, re, shlex, socket, subprocess, time
 
 from . import builder, cbt, engine, guest as guestlib, ngt as ngtlib, target as tgt
 from .readers import make_reader
@@ -255,9 +255,15 @@ class Migration:
                 time.sleep(2)
         raise RuntimeError(f"staging device with serial {entry['serial']} not found")
 
-    def quiesce(self, entry):
+    @contextlib.contextmanager
+    def quiesced(self, entries):
+        """The staging disks are flushed and offline while the block runs, so they can be cloned. It holds the disk lock
+        all that time: a rescan by another VM's seed would bring them back. (Look all of them up before the first goes
+        offline, because a lookup may rescan too.)"""
         with tgt.disk_lock():
-            tgt.quiesce_device(self.writer, self.device_for(entry))
+            for path in [self.device_for(e) for e in entries]:
+                tgt.quiesce_device(self.writer, path)
+            yield
 
     # ---- steps -------------------------------------------------------------
     def prep_check(self):
@@ -574,14 +580,10 @@ class Migration:
             self.mark("synced")
         staging = self.staging()
         writer_vm = self.writer_vm()
-        if not self.step_done("quiesced"):
-            if self.image_mode:
-                t0 = time.time()
-                self.upload_images()
-                self.timing(image_upload_seconds=round(time.time() - t0, 1))
-            else:
-                for entry in staging.values():
-                    self.quiesce(entry)
+        if self.image_mode and not self.step_done("quiesced"):
+            t0 = time.time()
+            self.upload_images()
+            self.timing(image_upload_seconds=round(time.time() - t0, 1))
             self.mark("quiesced")
         vm_id = self.state.get("target_vm")
         if not self.step_done("created"):
@@ -592,7 +594,13 @@ class Migration:
                         self.prism.image_ref(images[d["name"]]) if self.image_mode
                         else self.prism.disk_ref(writer_vm, staging[d["name"]]["disk_id"]))
                        for d in self.p["disks"]]
-            vm_id = self.prism.create_vm(builder.vm_payload(self.create_plan(), cluster, sources, subnets))
+            payload = builder.vm_payload(self.create_plan(), cluster, sources, subnets)
+            if self.image_mode:
+                vm_id = self.prism.create_vm(payload)
+            else:
+                with self.quiesced(staging.values()):   # also after a restart here: they may be online again
+                    self.mark("quiesced")
+                    vm_id = self.prism.create_vm(payload)
             self.state.set("target_vm", vm_id)
             if t.get("cloud_init_file"):
                 with open(os.path.expanduser(t["cloud_init_file"]), "rb") as fh:
@@ -883,8 +891,6 @@ class Migration:
             log.info("[dry-run] clone %d staging disk(s) into %s on %s and power it on", len(staging), name, subnet)
             return {"dry_run": True}
         writer_vm = self.writer_vm()
-        for d in self.p["disks"]:
-            self.quiesce(staging[d["name"]])
         cluster = self.prism.cluster_id(self.p["target"]["cluster"])
         p = copy.deepcopy(self.p)
         p["target"]["vm_name"] = name
@@ -894,7 +900,8 @@ class Migration:
                    for d in self.p["disks"]]
         payload = builder.vm_payload(p, cluster, sources, subnets)
         payload["description"] = f"ev2ahv TEST migration of plan {self.p['name']} (discard when done)"
-        vm_id = self.prism.create_vm(payload)
+        with self.quiesced([staging[d["name"]] for d in self.p["disks"]]):
+            vm_id = self.prism.create_vm(payload)
         self.state.set("test_vm", vm_id)
         self.prism.power(vm_id, "power-on")
         self.state.event("test", vm=vm_id, subnet=subnet)

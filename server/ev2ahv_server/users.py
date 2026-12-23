@@ -136,6 +136,12 @@ LDAP_KEYS = ("enabled", "url", "bind_dn", "user_base", "user_filter", "admin_gro
 log = logging.getLogger("ev2ahv.users")
 
 
+def ldap_target(cfg):
+    """Where and how the bind password is sent. When this changes, the password must be entered again."""
+    cfg = cfg or {}
+    return (cfg.get("url") or "", bool(cfg.get("start_tls")), cfg.get("verify_tls", True) is not False, cfg.get("ca_file") or "")
+
+
 def ldap_settings_ok(cfg):
     """Validate an LDAP settings dict (D13). Returns the cleaned dict or raises UserError."""
     out = {k: cfg[k] for k in LDAP_KEYS if k in cfg}

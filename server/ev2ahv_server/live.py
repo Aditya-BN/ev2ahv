@@ -733,6 +733,8 @@ class Live:
                                                  for v in cur["vms"])
                     if gone:
                         self.store.delete("plan", p["id"])
+                    elif cur and not any((p["id"], v["id"]) in self.jobs for v in cur["vms"]):
+                        self._delete_failed(cur)
                 if gone:
                     self.store.event("info", f"plan {p['name']} deleted after its staging disks were removed "
                                      "(target VMs are kept)", plan=p["name"])
@@ -755,7 +757,10 @@ class Live:
                 continue
             resync = 60 * int((p.get("schedule") or {}).get("resync_minutes") or 60)
             for v in p["vms"]:
-                if (p["id"], v["id"]) in self.jobs:
+                with self.lock:
+                    running = (p["id"], v["id"]) in self.jobs
+                    seeding = any(j["action"] == "seed" for j in self.jobs.values())
+                if running:
                     self._follow_policy(p, v, now)
                     continue
                 s = v["status"]
@@ -766,7 +771,7 @@ class Live:
                 elif s == "Seeding":
                     # one seed at a time (T9: several at once are not tested yet). Only seeds wait here; resyncs,
                     # cutovers and rollbacks of other VMs go ahead
-                    if any(j["action"] == "seed" for j in list(self.jobs.values())):
+                    if seeding:
                         if v.get("phase") != SEED_WAITS:
                             self._update(p["id"], v["id"], lambda p_, v_: v_["status"] == "Seeding" and
                                          v_.update(phase=SEED_WAITS, stage=None))
@@ -785,6 +790,20 @@ class Live:
                     self._go(p, v, ["rollback"], self._rolled_back)
                 elif s == "Testing":
                     self._go(p, v, ["test"], self._tested)
+
+    def _delete_failed(self, p):
+        """The staging cleanup of a plan being deleted failed, or a restart ended it. Give the plan back, so it can be
+        deleted again. Its VMs must not sync any more: some of their disks may be gone."""
+        left = [v["name"] for v in p["vms"] if v.get("cleanup_pending")]
+        p.pop("deleting")
+        for v in p["vms"]:
+            if v.pop("cleanup_pending", None) or v.get("cleaned"):
+                was = v.get("fail_from") if v["status"] == "Failed" else v["status"]
+                v.update(status="Completed" if was == "Completed" else "Cancelled", phase=None, stage=None)
+        self.store.put("plan", self.finish(p))
+        self.store.event("error", f"plan {p['name']} was not deleted: the staging disks of {', '.join(left)} could not "
+                         "be removed. Delete it again to retry", plan=p["name"])
+        self.bump()
 
     def _go(self, p, v, steps, on_done):
         """Launch from the tick, unless the VM changed since the tick read it (an edit, a cancel, a job that just

@@ -18,7 +18,7 @@ from ev2ahv import leastpriv, transport  # noqa: E402
 from .nicmap import NicMapError, resolve_nic_subnets  # noqa: E402
 from . import notify, report as reportlib  # noqa: E402
 from .store import Store  # noqa: E402
-from .users import UserError, Users, ldap_login, ldap_settings_ok, public as users_public, write_allowed  # noqa: E402
+from .users import UserError, Users, ldap_login, ldap_settings_ok, ldap_target, public as users_public, write_allowed  # noqa: E402
 
 MODE = os.environ.get("EV2AHV_SERVER_MODE", "mock")
 DIST = os.path.join(ROOT, "web", "dist")
@@ -580,6 +580,19 @@ def create_plan(body: m.PlanIn, who=Depends(user)):
     return _plan_out(doc)
 
 
+def _check_guest_password(body, old):
+    """The stored guest password goes to the address of the VM. A new address needs the password again."""
+    was = old.get("vm_settings") or {}
+    moved = [vid for vid, vs in body.vm_settings.items()
+             if vs.guest_address and vs.guest_address != (was.get(vid) or {}).get("guest_address")]
+    if body.source_id != (old.get("source") or {}).get("id"):
+        moved = moved or body.vm_ids        # the addresses come from the source
+    for kind in ("windows", "linux"):
+        if moved and store.secret(f"plan:{old['id']}:{kind}_password") and not getattr(body.prep, f"{kind}_password"):
+            raise HTTPException(400, f"The guest address of {', '.join(moved)} changed. Enter the {kind.capitalize()} "
+                                     "password again, so the stored one is not sent to another system")
+
+
 def _plan_secrets(pid, body):
     store.set_secret(f"plan:{pid}:windows_password", body.prep.windows_password)
     store.set_secret(f"plan:{pid}:linux_password", body.prep.linux_password)
@@ -603,6 +616,7 @@ def edit_plan(pid: str, body: m.PlanIn, who=Depends(user)):
         if set(body.vm_ids) != set(keep):
             raise HTTPException(409, "VMs cannot be changed after the plan has started")
     _check_vm_settings(body, old, who, body.name)
+    _check_guest_password(body, old)
     doc = _build(body, pid, who, created=old["created_at"], engines={v["id"]: v.get("engine") for v in old["vms"]})
     doc["created_by"] = old["created_by"]
     if old.get("started_at"):
@@ -976,9 +990,9 @@ def put_settings(body: dict, who=Depends(user)):
             doc["ldap"] = ldap_settings_ok(cfg)
         except UserError as e:
             raise HTTPException(422, str(e))
-        if not pw and doc["ldap"].get("url") != (current_settings().get("ldap") or {}).get("url") \
+        if not pw and ldap_target(doc["ldap"]) != ldap_target(current_settings().get("ldap")) \
                 and store.secret("ldap:bind_password"):
-            raise HTTPException(422, "The LDAP server changed. Enter the bind password again")
+            raise HTTPException(422, "The LDAP server or its encryption changed. Enter the bind password again")
         if pw:
             store.set_secret("ldap:bind_password", str(pw))
         store.event("warning", f"{who} changed the LDAP sign-in settings (enabled: {doc['ldap'].get('enabled')})")
