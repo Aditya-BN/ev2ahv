@@ -12,7 +12,7 @@ import markdown
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()
-DATE = "28 November 2026"
+DATE = "23 December 2026"
 CHROME = "/usr/bin/google-chrome"
 
 CSS = r"""

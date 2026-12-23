@@ -1,6 +1,6 @@
 # ev2ahv: Migrating Stratus everRun VMs to Nutanix AHV
 
-**Product Guide.** Version 0.3.9, 28 November 2026.
+**Product Guide.** Version 0.3.11, 23 December 2026.
 
 # About this guide
 
@@ -274,7 +274,7 @@ A second way to get data out of everRun, using only Stratus-documented steps: an
 You receive `ev2ahv-<version>.qcow2` with a `.sha256` file. Check it before you upload it:
 
 ```
-sha256sum -c ev2ahv-0.3.9.qcow2.sha256
+sha256sum -c ev2ahv-0.3.11.qcow2.sha256
 ```
 
 The image is about 300 MB. Always deploy from the pristine image. Do not clone a running appliance to make a second one: the SSH host keys, the TLS certificate and the secret-encryption key are created once, at first boot, and a clone would share them.
@@ -299,7 +299,7 @@ If you give the VM a static address through your own tooling, check first that n
 The first boot takes about 20 seconds. Open the VM's console in Prism. It shows the `ev2ahv-config` menu and, once the VM has an address, the web address.
 
 ```
-=== ev2ahv appliance 0.3.9 ===
+=== ev2ahv appliance 0.3.11 ===
 Web UI: https://192.0.2.50/
 
   1) Show status / URL
@@ -855,7 +855,7 @@ The support bundle (admin only, `Support bundle` in the left rail) is a ZIP with
 - The firewall (firewalld) allows only SSH and HTTPS. nginx serves TLS 1.2 and 1.3 with HSTS, a content security policy and no framing.
 - SSH: no root login, `MaxAuthTries 4`, password login switchable from the console. Root's password is locked.
 - Each instance gets its own SSH host keys, TLS key and secret key at first boot. The image holds no secrets except the documented initial passwords, which expire at first login. Auditing is on, the journal is persistent (200 MB cap), and login shells time out after 15 minutes.
-- The image was scanned with OpenSCAP CIS Level 1 (195 pass, 61 fail; each failure has a written reason, for example PAM hardening that could lock out the only administrator), trivy (no high or critical findings with fixes) and pip-audit (clean).
+- The image was scanned with OpenSCAP CIS Level 1 (194 pass, 61 fail; each failure has a written reason, for example PAM hardening that could lock out the only administrator), trivy (no high or critical findings with fixes) and pip-audit (clean).
 
 **Upgrades** use bundles that the appliance verifies file by file. Bundles can be signed with an Ed25519 key. Once a public key sits in `/etc/ev2ahv/upgrade-keys/`, the appliance refuses unsigned bundles and bundles signed with any other key. With no key installed, the console page refuses uploads, and the command line installs only with `--allow-unsigned`, where the SHA-256 and manifest checks are all that protects you. Ask your ev2ahv contact which public key belongs to your bundles. See chapter 11.
 
@@ -878,8 +878,8 @@ An upgrade replaces the application (and the Python environment when its require
 **From the command line** (as `admin`):
 
 ```
-sha256sum -c ev2ahv-upgrade-0.3.9.tar.gz.sha256
-sudo ev2ahv-upgrade apply ev2ahv-upgrade-0.3.9.tar.gz
+sha256sum -c ev2ahv-upgrade-0.3.11.tar.gz.sha256
+sudo ev2ahv-upgrade apply ev2ahv-upgrade-0.3.11.tar.gz
 sudo ev2ahv-upgrade status
 sudo ev2ahv-upgrade rollback
 sudo ev2ahv-upgrade prune --keep 2 --dry-run

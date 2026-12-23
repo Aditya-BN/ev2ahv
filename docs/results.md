@@ -736,3 +736,30 @@ What was run: the routine `ngt.install()` (mount NGT ISO through Prism v4, run t
 | Failure handling | Unit tests: installer failure, mount failure, Prism never reporting, and the cutover wrapper never raising (warning event `ngt-warning`, `cutover_result.ngt.status = failed`). Not tried against a real failing guest |
 
 Left in the lab: `ev2ahv-win22-app3` is ON with NGT installed and an extra empty SATA CD-ROM. `ev2ahv-ngt-linux` was deleted.
+
+## 0.3.11 on the lab, 2026-12-23 (UTC; WIB = +7)
+
+Bundle and image built from branch `adit/fix-0.3.11` (commit d260b03). Not published yet.
+
+| Test | Result |
+|---|---|
+| Image | `ev2ahv-0.3.11.qcow2` 305,135,616 bytes. `smoke.sh`: SMOKE OK (all units active, SELinux Enforcing, 0 AVC). `scan.sh`: SCAN OK (no fixable HIGH or CRITICAL finding, pip-audit clean) |
+| Fresh appliance from the image (temporary VM, deleted) | 0.3.11, default login forces a password change, API locked until then, health 200, upgrade page refuses without a key |
+| appliance-4: 0.3.10 to 0.3.11 with the **old** tool | 3 s; draft plan, environments and settings kept. Health lists 2 disks of the old agent test (`agentsrc1`) |
+| appliance-4: `rollback` with the new tool | 0.3.10 back with its plan; the old backups were moved to `/var/lib/ev2ahv-upgrade/backups` |
+| appliance-4: unsigned bundle | refused; installed with `--allow-unsigned` |
+| appliance-4: bundle whose plans list answers 500 | health check failed, 0.3.11 restored, plan kept |
+| appliance-4 as the `ev2ahv` user | could not write to the root-only directory; links and a fifo in the spool refused; a planted backup set aside; a linked state path refused; an upload swapped during the upgrade refused. 0 AVC |
+| appliance-4: signed upload in the web UI (throwaway key, removed again) | unsigned refused, signed installed |
+| appliance-4: disk self-test | PASS |
+| appliance-4: process killed after Prism accepted a disk add | the disk was found through the task on record and removed; same disks as before |
+| Report, Print button (Chrome, appliance CSP) | `window.print` is called |
+| appliance-3 0.3.9 and appliance-2 0.3.10.dev-perf to 0.3.11 | 6 s and 3 s; plans and environments kept, 0 unknown disks. appliance-2 no longer runs the perf test build |
+| Rocky, plan `app-rocky-stageB` (4 disks, 40 GiB, full verify) | data folder kept after the upgrade, resyncs run |
+| Rocky cutover | Completed; **downtime 596.5 s**, final sync 520.1 s. AHV copy: static data 438 of 438 twice, fresh 3 MB marker on `/data` OK |
+| Rocky rollback | 33 s; the source runs on everRun again, marker OK, static data 438 of 438 twice, AHV copy off. The next resync sent the changes made since (75 chunks on vda) |
+
+The downtime is above earlier full-verify runs of this VM (422 to 515 s). Most of it is the second read of every disk, one
+disk after another (vda 170 s, vdc 86 s, vdd and vde 52 s each). Not investigated further; parallel disks (branch adit/perf) is
+meant to shorten it. `/ext4` and `/span` on the source are full from older load tests, so the fresh marker could only be
+written on `/data`.
