@@ -195,7 +195,8 @@ def render_html(rep, pdf_note=False):
          f"<style>{CSS}</style></head><body><div class=page>",
          f"<header class=top><div class=logo>ev</div><div><h1>{_e(rep['title'])}</h1>"
          f"<div class=sub>Generated {t(rep['generated_at'])} ({_e(rep['tz'])})</div></div><div class=grow></div>"
-         "<button class='print noprint' onclick='window.print()'>Print / Save as PDF</button></header>"]
+         "<button class='print noprint' id=print>Print / Save as PDF</button></header>"
+         "<script src='/print.js' defer></script>"]    # a file: the appliance's CSP allows no inline script
     if pdf_note:
         o.append("<p class='note noprint'>This appliance does not render PDF files itself. Use <b>Print / Save as PDF</b> "
                  "in your browser and choose &quot;Save as PDF&quot;.</p>")

@@ -1,5 +1,6 @@
 """D20: cutover stages and a recent-rate ETA."""
 import os, sys, unittest
+from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
 from ev2ahv_server import runner  # noqa: E402
@@ -23,6 +24,24 @@ class EtaTest(unittest.TestCase):
         h = []
         eta_seconds(h, 0, 0.1)
         self.assertIsNone(eta_seconds(h, 30, 0.1))
+
+
+class DiskProgressTest(unittest.TestCase):
+    def run_disks(self, *sizes):
+        got = []
+        p = {"disks": [dict({"name": f"d{i}"}, **({"size_bytes": s} if s else {})) for i, s in enumerate(sizes)],
+             "sync": {"chunk_mib": 4}}
+        with mock.patch.object(runner, "emit", lambda progress: got.append(int(100 * progress["done"] / progress["total"]))):
+            fn = runner.progress_reporter(p)
+            for i in range(len(sizes)):
+                fn(f"d{i}", 5, 5, {"sent": 1})
+        return got
+
+    def test_the_first_disk_is_not_the_whole_vm(self):
+        self.assertEqual(self.run_disks(10 << 30, 10 << 30, 60 << 30), [12, 25, 100])
+
+    def test_disks_without_a_size_count_the_same(self):
+        self.assertEqual(self.run_disks(10 << 30, None), [50, 100])
 
 
 class StageTest(unittest.TestCase):

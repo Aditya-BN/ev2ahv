@@ -13,6 +13,7 @@ export PATH=/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin
 REPO=${EV2AHV_REPO:-$HOME/ev2ahv}
 STATE=${EV2AHV_AUTOPILOT_STATE:-$HOME/.local/state/ev2ahv-autopilot}
 PY=$REPO/.venv/bin/python
+POST=${EV2AHV_POST:-/var/tmp/ev2ahv-collab/post}
 KEY=$HOME/.config/ev2ahv/id_ed25519
 KH=$HOME/.config/ev2ahv/known_hosts
 NODES=${EV2AHV_EVERRUN_NODES:-"10.12.136.151 10.12.136.152"}
@@ -32,7 +33,7 @@ note() { echo "$*" >> "$REPORT"; }
 finish() {
   rc=$?
   if [ $rc -ne 0 ]; then
-    { echo; echo "## FAILED at step: $STEP (exit $rc)"; echo '```'; tail -40 "$RUN/$STEP.log" 2>/dev/null; echo '```'; } >> "$REPORT"
+    { echo; echo "## FAILED at step: $STEP (exit $rc)"; echo '```'; tail -40 "$RUN/$STEP.log" 2>/dev/null || true; echo '```'; } >> "$REPORT"
     status="FAILED at $STEP"
   else
     status=${ATTENTION:+ATTENTION: $ATTENTION}
@@ -42,7 +43,12 @@ finish() {
   cp "$REPORT" "$STATE/latest.md"
   ln -sfn "$RUN" "$STATE/latest"
   find "$STATE/runs" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -r -- {} + 2>/dev/null || true   # keep a week
-  [ -x /var/tmp/ev2ahv-collab/post ] && /var/tmp/ev2ahv-collab/post "autopilot (adit, unattended): $status. Details: $STATE/latest.md" >/dev/null 2>&1 || true
+  # the shared board only hears about a change: a new status, or other branches in conflict
+  { echo "$status"; cat "$RUN/merge.log"; } > "$RUN/posted" 2>/dev/null || true
+  if [ -x "$POST" ] && ! cmp -s "$RUN/posted" "$STATE/posted"; then
+    "$POST" "autopilot (adit, unattended): $status. Details: $STATE/latest.md. No more posts until this changes." >/dev/null 2>&1 \
+      && cp "$RUN/posted" "$STATE/posted" || true
+  fi
   exit $rc
 }
 trap finish EXIT

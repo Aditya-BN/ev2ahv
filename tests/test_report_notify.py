@@ -1,5 +1,5 @@
 """Migration report (HTML / CSV, redaction, timeline) and notifications (fake SMTP and webhook servers)."""
-import base64, csv, io, json, os, socketserver, subprocess, sys, tempfile, textwrap, threading, time, unittest
+import base64, csv, io, json, os, re, socketserver, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -60,9 +60,16 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("s3cretvalue", h)
         self.assertNotIn("abcdef123", h)
         self.assertNotIn("http://", h.replace("http://www.w3.org", ""))   # inline only, no CDN
-        self.assertNotIn("<script src", h)
+        self.assertNotRegex(h, r"src=['\"]?(https?:)?//")          # nothing from another host
         self.assertNotIn("&lt;b&gt;", report.render_html(build(), pdf_note=True))
         self.assertIn("does not render PDF", report.render_html(build(), pdf_note=True))
+
+    def test_the_print_button_works_under_the_appliance_csp(self):
+        h = report.render_html(build())
+        self.assertNotRegex(h, r"\son\w+=")           # inline handlers and scripts are blocked by nginx's CSP
+        self.assertEqual(re.findall(r"<script[^>]*>[^<]*", h), ["<script src='/print.js' defer>"])
+        with open(os.path.join(ROOT, "web", "public", "print.js")) as fh:
+            self.assertIn("window.print()", fh.read())
 
     def test_single_vm(self):
         r = build(vm_id="v1")

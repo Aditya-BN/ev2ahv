@@ -220,6 +220,19 @@ class ApplyTest(Base):
         self.assertEqual(json.load(open(os.path.join(bdir, "backup.json")))["from"], "0.2.0")
         self.assertTrue(os.path.exists(up.P["self"]))
 
+    def test_engine_records_are_copied_but_never_put_back(self):
+        """After an upgrade a sync may change the disks; old records would then say chunks are there that are not."""
+        rec = f"{self.a}/var/ui-p-vm/state.db"
+        write(rec, "before")
+        write(f"{self.a}/secret/state.db", "x")
+        os.symlink(f"{self.a}/secret", f"{self.a}/var/ui-link")
+        bdir = up.apply(self.bundle, ops=self.ops())
+        self.assertEqual(os.listdir(f"{bdir}/engine"), ["ui-p-vm"])
+        write(rec, "after a sync")
+        up.rollback(ops=self.ops())
+        with open(rec) as now, open(f"{bdir}/engine/ui-p-vm/state.db") as copy:
+            self.assertEqual((now.read(), copy.read()), ("after a sync", "before"))
+
     def test_failed_health_check_restores_everything(self):
         db = sqlite3.connect(f"{self.a}/var/state/server.db")
 

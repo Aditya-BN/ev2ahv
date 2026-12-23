@@ -18,7 +18,8 @@ therefore lives in /var/lib/ev2ahv-upgrade, which only root can write. The app w
 
 apply refuses a bundle whose files do not match its manifest, a downgrade (unless --force) and an upgrade while a
 migration step is running. Before it touches anything it stops the app and saves the app, the venv (when the
-requirements change), the state directory (database, engine plans and chunk records) and /etc/ev2ahv/ev2ahv.env under
+requirements change), the state directory (database and engine plans), a copy of the engine's records per VM (kept for
+reference, see copy_engine_state) and /etc/ev2ahv/ev2ahv.env under
 /var/lib/ev2ahv-upgrade/backups/<time>-<old version>/. If the new version does not answer
 its health check, it restores all of that and starts the old version again. Stdlib only.
 """
@@ -92,6 +93,21 @@ def rm_tree(path):
     if not path or not _managed(path):
         raise UpgradeError(f"refusing to delete {path!r}: not a directory managed by ev2ahv-upgrade")
     shutil.rmtree(path, ignore_errors=True)
+
+
+def copy_engine_state(dst):
+    """A copy of the engine's own records: which staging disks a VM has and what was already copied to them. rollback
+    does not put it back: the records must match what is on the disks now, and a sync may have run since. It is there
+    in case a new version damages them."""
+    for d in sorted(os.listdir(P["data"])):
+        src = os.path.join(P["data"], d)
+        if os.path.islink(src) or not os.path.isfile(os.path.join(src, "state.db")):
+            continue
+        os.makedirs(os.path.join(dst, d))
+        for n in ("state.db", "state.db-wal"):
+            if os.path.lexists(os.path.join(src, n)):
+                with open_plain(os.path.join(src, n)) as i, open(os.path.join(dst, d, n), "wb") as o:
+                    shutil.copyfileobj(i, o)
 
 
 def replace_tree(src, dst):
@@ -357,6 +373,7 @@ def apply(bundle, force=False, ops=None, allow_unsigned=False):
             check_state_path()   # again: the app could still change it until it stopped
             if os.path.isdir(P["state"]):
                 shutil.copytree(P["state"], os.path.join(bdir, "state"), symlinks=True)
+            copy_engine_state(os.path.join(bdir, "engine"))
             if os.path.exists(P["env"]):
                 shutil.copy2(P["env"], os.path.join(bdir, "ev2ahv.env"))
             venv_changed = man.get("requirements_sha256") != _req_sha(P["app"])

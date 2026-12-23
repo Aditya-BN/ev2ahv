@@ -45,3 +45,4 @@ for _ in $(seq 1 400); do sleep 5; grep -aq '===SMOKE-END' "$S/serial.log" 2>/de
 docker kill ev2ahv-smoke >/dev/null 2>&1 || true; wait $QP 2>/dev/null || true
 tr -d '\r' < "$S/serial.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' > build/smoke.log
 sed -n '/===SMOKE-BEGIN/,/===SMOKE-END/p' build/smoke.log
+appliance/scripts/smoke-check.sh build/smoke.log "$(cat VERSION)"

@@ -177,8 +177,8 @@ On the appliance (as admin, with sudo):
 
 `apply` checks every file against the bundle's manifest, refuses a downgrade (`--force` allows it) and refuses to run
 while a migration step is running (pause the plan or wait). It then stops `ev2ahv`, saves the app, the venv (when
-the requirements change), the state directory (`/var/lib/ev2ahv/.local/share/ev2ahv`: database, engine plans, chunk
-records) and `/etc/ev2ahv/ev2ahv.env` under `/var/lib/ev2ahv-upgrade/backups/<UTC time>-<old version>/`, installs the new
+the requirements change), the state directory (`/var/lib/ev2ahv/.local/share/ev2ahv`: database, engine plans), a copy of
+the engine's records per VM (`engine/`; a rollback leaves the current ones alone, because they must match the disks) and `/etc/ev2ahv/ev2ahv.env` under `/var/lib/ev2ahv-upgrade/backups/<UTC time>-<old version>/`, installs the new
 version, starts it and waits for `/api/v2/appinfo` to report the new version. If that fails, it restores everything
 and starts the old version. Database schema changes run at startup from `MIGRATIONS` in
 `server/ev2ahv_server/store.py` (`PRAGMA user_version`); a newer database than the app knows is refused.

@@ -40,6 +40,25 @@ def watch_stages(m):
     emit(stage="stopping source")
 
 
+def progress_reporter(p):
+    """Progress over all disks of the VM. Every disk counts from the start with its size in the plan (equally when one
+    has no size), so the first disk of three does not end at 100%."""
+    weight = {d["name"]: int(d.get("size_bytes") or 0) >> 20 for d in p["disks"]}
+    if not all(weight.values()):
+        weight = dict.fromkeys(weight, 1000)
+    frac, sent, last = dict.fromkeys(weight, 0.0), dict.fromkeys(weight, 0), [0.0]
+
+    def progress(key, idx, total, stats):
+        frac[key], sent[key] = idx / max(total, 1), stats.get("sent", 0)
+        now = time.time()
+        if now - last[0] >= 1 or idx >= total:
+            last[0] = now
+            emit(progress={"disk": key, "done": round(sum(weight[k] * f for k, f in frac.items())),
+                           "total": sum(weight.values()), "sent_chunks": sum(sent.values()),
+                           "chunk_mib": int(p["sync"]["chunk_mib"])})
+    return progress
+
+
 def main():
     path, action = sys.argv[1], sys.argv[2]
     if action not in ACTIONS:
@@ -48,18 +67,7 @@ def main():
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.Formatter.converter = time.gmtime
     p = planlib.load(path)
-    sizes = {d["name"]: 0 for d in p["disks"]}
-    done = dict(sizes)
-    sent = dict(sizes)
-    last = [0.0]
-
-    def progress(key, idx, total, stats):
-        sizes[key], done[key], sent[key] = total, idx, stats.get("sent", 0)
-        now = time.time()
-        if now - last[0] >= 1 or idx >= total:
-            last[0] = now
-            emit(progress={"disk": key, "done": sum(done.values()), "total": sum(sizes.values()) or 1,
-                           "sent_chunks": sum(sent.values()), "chunk_mib": int(p["sync"]["chunk_mib"])})
+    progress = progress_reporter(p)
 
     m = Migration(p, Prism(credentials.load()), progress=progress)
     if action == "cutover":
