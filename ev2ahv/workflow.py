@@ -165,11 +165,12 @@ class Migration:
                                "Run cleanup, then seed again")
         cluster = self.prism.cluster_id(self.p["target"]["cluster"])
         container = self.prism.container_id(self.p["target"]["container"], cluster)
-        disk_id, path = tgt.attach_staging(self.prism, self.writer, vm, size, container=container)
-        serial = tgt.serial_of(self.writer, path)
-        all_staging[disk["name"]] = {"disk_id": disk_id, "path": path, "serial": serial, "size": size}
-        self.state.set("staging", all_staging)
-        return path
+
+        def save(entry):
+            all_staging[disk["name"]] = entry
+            self.state.set("staging", all_staging)
+        return tgt.attach_staging(self.prism, self.writer, vm, size, container=container, save=save,
+                                  state=os.path.join(self.dir, "state.db"), disk=disk["name"])[1]
 
     @property
     def image_mode(self):
@@ -243,15 +244,20 @@ class Migration:
             if have != int(entry["size"]):
                 raise RuntimeError(f"staging file {entry['file']} has the wrong size")
             return entry["file"]
-        for attempt in range(2):
-            for name, d in tgt.block_devices(self.writer).items():
-                if d.get("serial") == entry["serial"]:
-                    if int(d["size"]) != int(entry["size"]) or d.get("mountpoint"):
-                        raise RuntimeError(f"device {name} does not match staging record")
-                    return tgt.stable_path(self.writer, name)
-            self.writer.rescan()
-            time.sleep(2)
+        with tgt.disk_lock():     # sdb can become another disk between the lookup and its stable path
+            for attempt in range(2):
+                for name, d in tgt.block_devices(self.writer).items():
+                    if d.get("serial") == entry["serial"]:
+                        if int(d["size"]) != int(entry["size"]) or d.get("mountpoint"):
+                            raise RuntimeError(f"device {name} does not match staging record")
+                        return tgt.stable_path(self.writer, name)
+                self.writer.rescan()
+                time.sleep(2)
         raise RuntimeError(f"staging device with serial {entry['serial']} not found")
+
+    def quiesce(self, entry):
+        with tgt.disk_lock():
+            tgt.quiesce_device(self.writer, self.device_for(entry))
 
     # ---- steps -------------------------------------------------------------
     def prep_check(self):
@@ -575,7 +581,7 @@ class Migration:
                 self.timing(image_upload_seconds=round(time.time() - t0, 1))
             else:
                 for entry in staging.values():
-                    tgt.quiesce_device(self.writer, self.device_for(entry))
+                    self.quiesce(entry)
             self.mark("quiesced")
         vm_id = self.state.get("target_vm")
         if not self.step_done("created"):
@@ -878,7 +884,7 @@ class Migration:
             return {"dry_run": True}
         writer_vm = self.writer_vm()
         for d in self.p["disks"]:
-            tgt.quiesce_device(self.writer, self.device_for(staging[d["name"]]))
+            self.quiesce(staging[d["name"]])
         cluster = self.prism.cluster_id(self.p["target"]["cluster"])
         p = copy.deepcopy(self.p)
         p["target"]["vm_name"] = name
@@ -922,6 +928,8 @@ class Migration:
         """Removes staging vdisks and, only on request, the migrated VM. Never touches the source."""
         self.lock()
         out = {"removed_staging": [], "deleted_target": False}
+        if not self.image_mode and not self.dry_run and tgt.pending_attaches():
+            tgt.settle_attach(self.prism, self.writer_vm())   # a seed that was killed while it added its disk
         if self.staging():
             vm = self.writer_vm()
             remaining = dict(self.staging())
@@ -933,7 +941,7 @@ class Migration:
                     raw = safe_staging_file(entry["file"], self.p["target"].get("staging_dir"))
                     self.writer.run(f"rm -f {shlex.quote(raw)} {shlex.quote(raw[:-4] + '.qcow2')}")
                 else:
-                    self.prism.remove_vm_disk(vm, entry["disk_id"])
+                    tgt.detach(self.prism, vm, entry["disk_id"])
                 out["removed_staging"].append(name)
                 del remaining[name]
                 self.state.set("staging", remaining)

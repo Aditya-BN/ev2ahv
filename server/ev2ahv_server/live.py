@@ -400,6 +400,15 @@ def plan_path(plan, vm):
     return os.path.join(DATA, plan["id"], re.sub(r"[^\w.-]", "_", vm["id"]) + ".yaml")
 
 
+def engine_name(plan, vm):
+    """Name of the VM's engine plan, or None before its first step wrote one."""
+    try:
+        with open(plan_path(plan, vm)) as fh:
+            return (yaml.safe_load(fh) or {}).get("name")
+    except FileNotFoundError:
+        return None
+
+
 def rate_path(plan, vm):
     return os.path.join(DATA, plan["id"], re.sub(r"[^\w.-]", "_", vm["id"]) + ".rate")
 
@@ -450,6 +459,7 @@ def cutover_summary(r, now=None):
 
 # ------------------------------------------------------------------ jobs and the worker loop
 
+SEED_WAITS = "waiting for another seed"
 ETA_WINDOW = 120   # seconds of recent progress the ETA is based on
 
 
@@ -700,7 +710,14 @@ class Live:
                              and not p["prep"].get("bypass_guest_ops") else []) + ["prep-check"]
                     self.launch(p, v, steps, self._prepared)
                 elif s == "Seeding":
-                    self.launch(p, v, ["seed"], self._seeded)
+                    # one seed at a time (T9: several at once are not tested yet). Only seeds wait here; resyncs,
+                    # cutovers and rollbacks of other VMs go ahead
+                    if any(j["action"] == "seed" for j in list(self.jobs.values())):
+                        if v.get("phase") != SEED_WAITS:
+                            self._update(p["id"], v["id"], lambda p_, v_: v_["status"] == "Seeding" and
+                                         v_.update(phase=SEED_WAITS, stage=None))
+                    else:
+                        self.launch(p, v, ["seed"], self._seeded)
                 elif s == "Ready to Cutover" and now - (v.get("last_sync_at") or 0) > resync:
                     self.launch(p, v, ["resync"], self._seeded)
                 elif s == "Scheduled for Cutover":

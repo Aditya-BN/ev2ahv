@@ -46,6 +46,9 @@ sent is small. Set `source.max_mbps` to protect the source node.
 
     python3 -m ev2ahv cutover <plan>
 
+Seeds run one at a time (a VM that waits shows "waiting for another seed"); resyncs, cutovers and rollbacks never wait for
+a seed. The Health page lists disks on the appliance that no plan knows; nothing removes those by itself.
+
 Order: prep-check gate, stop source, verified final sync until both sides hash the same, offline staging
 disks, create the AHV VM from clones, confirm the source is off, power on, verify. The source MAC is kept
 by default, so the AHV VM is never powered on while the source might be running. If it fails, fix the

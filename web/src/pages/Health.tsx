@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, UpgradeState } from '../api';
 import { useSession } from '../App';
 import { Modal, Spinner, useDialogs } from '../components/ui';
-import { fmtDateSec, tzLabel, useLive } from '../util';
+import { fmtBytes, fmtDateSec, tzLabel, useLive } from '../util';
 
 const stepTime = (t: number | string) => (typeof t === 'number' ? fmtDateSec(t) : t);
 
@@ -89,6 +89,11 @@ export default function Health() {
           {row('VM UUID', <span style={mono}>{data.vm_uuid || '-'}</span>)}
           {row('AHV VM', data.ahv_vm ? `${data.ahv_vm.name} (${data.ahv_vm.power}, ${data.ahv_vm.disks} disks)` : '-')}
           {row('Prism', <span><span className={'dot ' + (data.prism && /^ok|connected|reachable/i.test(data.prism) ? 'ok' : 'err')} style={{ marginLeft: 0, marginRight: 6 }} />{data.prism || 'Not configured'}</span>)}
+          {(data.unknown_disks?.length ?? 0) > 0 && (
+            <div className="alert warn" role="status">
+              These disks on the appliance belong to no plan in the list. Nothing removes them by itself. Check each one in Prism before you delete it.
+              <ul>{data.unknown_disks!.map(d => <li key={d.id}><span style={mono}>{d.address}</span>, {fmtBytes(d.size_bytes)}, <span style={mono}>{d.id}</span>{d.engine_plan ? ` (staging disk of ${d.engine_plan})` : ''}</li>)}</ul>
+            </div>)}
         </div>
 
         <div className="card">

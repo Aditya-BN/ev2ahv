@@ -95,6 +95,7 @@ export interface SelfTest { status: 'never run' | 'running' | 'PASS' | 'FAIL'; s
 export interface Health {
   vm_uuid: string; ahv_vm: { name: string; power: string; disks: number } | null; prism: string | null; selftest: SelfTest;
   tls: { subject: string; issuer: string; not_after: string | number; self_signed: boolean; sha256: string } | null; ssh_public_key: string | null;
+  unknown_disks?: { id: string; address: string; size_bytes: number; engine_plan: string | null }[];
 }
 export interface ListResult<T> { entities: T[]; total: number }
 

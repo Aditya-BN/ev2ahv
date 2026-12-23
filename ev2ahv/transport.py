@@ -53,6 +53,10 @@ class Transport:
         """Record a disk this tool attached (only the appliance's root helper uses the list)."""
         return None
 
+    def claimed(self):
+        """Serials recorded by claim()."""
+        return set()
+
     def size(self, device):
         return int(self.run(self.helper_cmd("size", device)).strip())
 
@@ -383,3 +387,10 @@ class BlockdTransport(LocalTransport):
         os.makedirs(os.path.dirname(CLAIMS), exist_ok=True)
         with open(CLAIMS, "a") as fh:
             fh.write(serial + "\n")
+
+    def claimed(self):
+        try:
+            with open(CLAIMS) as fh:
+                return set(fh.read().split())
+        except FileNotFoundError:
+            return set()

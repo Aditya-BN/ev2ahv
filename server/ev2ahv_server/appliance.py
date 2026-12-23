@@ -1,10 +1,11 @@
 """Appliance health: who am I on AHV, can I hot-add and remove my own disks, TLS certificate, SSH key."""
-import datetime, hashlib, json, os, subprocess, threading, time
+import datetime, glob, hashlib, json, os, sqlite3, subprocess, threading, time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ev2ahv import target as tgt  # noqa: E402
+from ev2ahv import target as tgt, workflow  # noqa: E402
+from ev2ahv.state import State  # noqa: E402
 from ev2ahv.transport import BlockdTransport  # noqa: E402
 
 DATA = os.path.expanduser(os.environ.get("EV2AHV_DATA", "~/.local/share/ev2ahv"))
@@ -56,7 +57,7 @@ def router(store, user, bump):
     def health(who=Depends(user)):
         from .live import prism_for
         out = {"vm_uuid": vm_uuid(), "ahv_vm": None, "prism": None, "selftest": state["selftest"],
-               "tls": cert_info(), "ssh_public_key": None}
+               "tls": cert_info(), "ssh_public_key": None, "unknown_disks": []}
         try:
             out["ssh_public_key"] = ssh_key()
         except Exception as e:
@@ -65,6 +66,7 @@ def router(store, user, bump):
         if tp and out["vm_uuid"]:
             try:
                 vm = prism_for(tp, store.secret).vm(out["vm_uuid"])
+                out["unknown_disks"] = unknown_disks(vm, store.all("plan"))
                 out["ahv_vm"] = {"name": vm.get("name"), "power": vm.get("powerState"),
                                  "disks": len(vm.get("disks") or [])}
                 out["prism"] = f"OK: this VM is {vm.get('name')} on {tp['name']}"
@@ -103,13 +105,14 @@ def router(store, user, bump):
             step(f"Found this appliance in Prism: {vm['name']}")
             cluster = vm["cluster"]["extId"]
             ct = pr.container_id(container, cluster)
-            disk, path = tgt.attach_staging(pr, t, uuid, GiB, container=ct)
-            step(f"Hot-added a 1 GiB disk; it appeared as {os.path.realpath(path)}")
-            size = t.size(path)
-            step(f"Root helper accepted the disk and read its size ({size} bytes)")
-            t.offline(path)
-            step("Took the disk offline in the guest")
-            pr.remove_vm_disk(uuid, disk)
+            with tgt.disk_lock():      # no migration may change disks until the test disk is gone again
+                disk, path = tgt.attach_staging(pr, t, uuid, GiB, container=ct)
+                step(f"Hot-added a 1 GiB disk; it appeared as {os.path.realpath(path)}")
+                size = t.size(path)
+                step(f"Root helper accepted the disk and read its size ({size} bytes)")
+                t.offline(path)
+                step("Took the disk offline in the guest")
+                tgt.detach(pr, uuid, disk)
             disk = None
             step("Removed the disk through Prism")
             st.update(status="PASS")
@@ -117,7 +120,7 @@ def router(store, user, bump):
             st.update(status="FAIL", error=str(e))
             if disk:
                 try:
-                    pr.remove_vm_disk(uuid, disk)
+                    tgt.detach(pr, uuid, disk)
                     step("Cleaned up the test disk")
                 except Exception as e2:
                     step(f"Could not remove the test disk {disk}: {e2}")
@@ -204,6 +207,32 @@ def router(store, user, bump):
         return upgrade_state()
 
     return r
+
+
+def unknown_disks(vm, plans):
+    """Disks on this appliance that no plan in the list knows: left by an old crash or a deleted plan, or added by hand.
+    Report only; whoever reads it decides."""
+    from .live import engine_name
+    listed = {workflow.plan_dir(n) for n in (engine_name(p, v) for p in plans for v in p["vms"]) if n}
+    owner = {}
+    for f in glob.glob(os.path.join(workflow.DATA_DIR, "*", "state.db")):
+        try:
+            st = State(f)
+            try:
+                owner.update({e["disk_id"]: os.path.dirname(f) for e in st.get("staging", {}).values() if e.get("disk_id")})
+            finally:
+                st.close()
+        except sqlite3.Error:
+            continue
+    busy = {r.get("disk_id") for r in tgt.pending_attaches().values()}
+    disks = vm.get("disks") or []
+    addr = lambda d: (d["diskAddress"]["busType"], d["diskAddress"]["index"])
+    boot = ((vm.get("bootConfig") or {}).get("bootDevice") or {}).get("diskAddress") or {}
+    system = (boot["busType"], boot["index"]) if "index" in boot else min(map(addr, disks), default=None)
+    return [{"id": d["extId"], "address": "{}.{}".format(*addr(d)),
+             "size_bytes": (d.get("backingInfo") or {}).get("diskSizeBytes") or 0,
+             "engine_plan": os.path.basename(owner[d["extId"]]) if d["extId"] in owner else None}
+            for d in disks if addr(d) != system and d["extId"] not in busy and owner.get(d["extId"]) not in listed]
 
 
 def has_upgrade_key():

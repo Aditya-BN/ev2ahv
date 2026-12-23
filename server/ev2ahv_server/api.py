@@ -708,7 +708,7 @@ def plan_action(pid: str, body: m.ActionIn, who=Depends(user)):
                 v["status"] = v.pop("resume_to", "Seeding")
             elif a == "pause":
                 v["resume_to"] = v["status"]
-                v["status"] = "Paused"
+                v.update(status="Paused", phase=None, stage=None)
             elif a == "resync":
                 # D18: the worker resyncs a seeded VM whose last sync is older than the plan interval, so marking it
                 # as never synced makes the next tick (2 s) start one; a resync already running absorbs the request
@@ -722,8 +722,7 @@ def plan_action(pid: str, body: m.ActionIn, who=Depends(user)):
                 v["test_vm_id"] = None
                 v["status"] = "Ready to Cutover"
             else:
-                v["status"] = nxt[a]
-                v["error"] = None
+                v.update(status=nxt[a], error=None, phase=None, stage=None)
                 v["phase_t"] = time.time()
             if a in ("cutover", "cancel"):
                 _clear_schedule(v)   # a manual cutover (or a cancel) replaces any schedule

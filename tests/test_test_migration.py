@@ -1,6 +1,7 @@
 """D8d: test migration clones the staging disks into <target>-test on the test subnet (fakes, no Prism)."""
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from ev2ahv import target  # noqa: E402
 from ev2ahv.state import State  # noqa: E402
 from ev2ahv.workflow import Migration  # noqa: E402
 
@@ -62,6 +63,8 @@ def migration(prism, state, transfer="hotadd", test_subnet="ISOLATED"):
 class TestMigrationTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(setattr, target, "DATA", target.DATA)
+        target.DATA = self.tmp.name
         self.state = State(os.path.join(self.tmp.name, "s.db"))
 
     def tearDown(self):
