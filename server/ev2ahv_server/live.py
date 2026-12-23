@@ -516,16 +516,19 @@ class Live:
         return next((v["status"] for v in p.get("vms", []) if v["id"] == vm["id"]), None)
 
     # -- helpers to read-modify-write one VM under the lock
-    def _update(self, pid, vid, fn):
+    def _update(self, pid, vid, fn, job=None):
+        """Returns False when nothing was saved: the plan is gone, or the user stopped `job` in the meantime, and what
+        the user chose (paused, cancelled) must not be replaced by what the job wanted to say."""
         with self.lock:
             p = self.store.get("plan", pid)
-            if not p:
-                return
+            if not p or (job and job["cancelled"]):
+                return False
             for v in p["vms"]:
                 if v["id"] == vid:
                     fn(p, v)
             self.store.put("plan", self.finish(p))
         self.bump()
+        return True
 
     def _env(self, plan):
         env = dict(os.environ)
@@ -558,13 +561,23 @@ class Live:
     def launch(self, plan, vm, steps, on_done, force=False):
         """Run engine steps for one VM in sequence in a background thread."""
         key = (plan["id"], vm["id"])
-        if key in self.jobs:
-            return
-        self.jobs[key] = {"action": steps[0], "started": time.time(), "proc": None, "cancelled": False}
         env = self._env(plan)
+        with self.lock:
+            if key in self.jobs:
+                return
+            job = self.jobs[key] = {"action": steps[0], "started": time.time(), "proc": None, "cancelled": False}
 
         def run():
-            job = self.jobs[key]
+            try:
+                work()
+            except Exception:
+                log.exception("job of %s failed", vm["name"])
+            finally:
+                # only now, after the outcome is saved: a VM without a job and with its old status would run again
+                with self.lock:
+                    self.jobs.pop(key, None)
+
+        def work():
             logf = os.path.join(DATA, plan["id"], re.sub(r"[^\w.-]", "_", vm["id"]) + ".log")
             result, error = None, None
             try:
@@ -577,7 +590,8 @@ class Live:
 
                     job["action"] = step
                     ran.append(step)
-                    self._update(plan["id"], vm["id"], lambda p, v: v.update(phase=step, stage=None))
+                    if not self._update(plan["id"], vm["id"], lambda p, v: v.update(phase=step, stage=None), job):
+                        return
                     argv = [sys.executable, "-m", "ev2ahv_server.runner", path, step]
                     if force and step == "cutover":
                         argv.append("--force")
@@ -585,8 +599,11 @@ class Live:
                     with open(logf, "a") as lf:
                         lf.write(f"\n=== {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {step}\n")
                         lf.flush()
-                        proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=lf, text=True)
-                        job["proc"] = proc
+                        with self.lock:      # stop() either sees the process or keeps it from starting
+                            if job["cancelled"]:
+                                return
+                            proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=lf, text=True)
+                            job["proc"] = proc
                         result, error = None, None
                         for line in proc.stdout:
                             if not line.startswith("EV2AHV "):
@@ -595,7 +612,7 @@ class Live:
                             if "progress" in msg:
                                 self._progress(plan["id"], vm["id"], step, msg["progress"], job)
                             if "stage" in msg:
-                                self._update(plan["id"], vm["id"], lambda p, v, s=msg["stage"]: v.update(stage=s))
+                                self._update(plan["id"], vm["id"], lambda p, v, s=msg["stage"]: v.update(stage=s), job)
                             result, error = msg.get("result", result), msg.get("error", error)
                         rc = proc.wait()
                     if job["cancelled"]:
@@ -611,14 +628,12 @@ class Live:
                         error = error or f"{step} exited with {rc}. See the job log"
                         break
                     if step == "prep-check":
-                        self._update(plan["id"], vm["id"], lambda p, v: v.update(checks=result or []))
+                        self._update(plan["id"], vm["id"], lambda p, v: v.update(checks=result or []), job)
             except Exception as e:
                 error = str(e)
-            finally:
-                self.jobs.pop(key, None)
             if job["cancelled"]:
                 return
-            if error and job["action"] == "resync" and self._retry_resync(plan, vm, error):
+            if error and job["action"] == "resync" and self._retry_resync(plan, vm, error, job):
                 return
             if error and job["action"] == "guest-cleanup":
                 # D8b: automatic cleanup after a cutover. The migration itself is done and verified, so a failed
@@ -626,13 +641,13 @@ class Live:
                 self.store.event("error", f"guest-cleanup failed: {error}. The VM stays Completed; run the cleanup "
                                  "script by hand", plan=plan["name"], vm=vm["name"])
                 self._update(plan["id"], vm["id"], lambda p, v: v.update(cleanup_done=True, cleanup_error=error[:300],
-                                                                        phase=None, stage=None))
+                                                                        phase=None, stage=None), job)
             elif error:
                 self.store.event("error", f"{job['action']} failed: {error}", plan=plan["name"], vm=vm["name"])
                 notify.emit(self.store, "failed", plan["name"], vm["name"], f"{job['action']}: {error}")
                 self._update(plan["id"], vm["id"],
                              lambda p, v: v.update(fail_from=v["status"], status="Failed", error=f"{job['action']}: {error}",
-                                                  phase=None, stage=None))
+                                                  phase=None, stage=None), job)
             else:
                 self.store.event("info", f"{' + '.join(ran)} finished", plan=plan["name"], vm=vm["name"])
                 prev = []
@@ -641,7 +656,8 @@ class Live:
                     prev.append(v.get("status"))
                     on_done(p, v, result)
                     v.update(phase=None, stage=None)
-                self._update(plan["id"], vm["id"], done)
+                if not self._update(plan["id"], vm["id"], done, job):
+                    return
                 kind = {("Seeding", "Ready to Cutover"): "ready", ("Cutover in Progress", "Completed"): "cutover",
                         ("Rolling Back", "Ready to Cutover"): "rollback"}.get((prev[0] if prev else None, self._status(plan, vm)))
                 if kind:
@@ -649,7 +665,7 @@ class Live:
 
         threading.Thread(target=run, daemon=True, name=f"job-{vm['name']}").start()
 
-    def _retry_resync(self, plan, vm, error):
+    def _retry_resync(self, plan, vm, error, job=None):
         """After a rollback the source may take minutes to boot. Keep the VM Ready to Cutover and let the worker try
         the resync again in a minute, up to ROLLBACK_RESYNC_RETRIES times. Returns True when a retry was scheduled."""
         if not vm.get("rolled_back"):
@@ -663,7 +679,7 @@ class Live:
                 v.update(resync_retries=n + 1, phase=None,
                          last_sync_at=time.time() - resync + ROLLBACK_RESYNC_RETRY_SECONDS)
                 left.append(n + 1)
-        self._update(plan["id"], vm["id"], fn)
+        self._update(plan["id"], vm["id"], fn, job)
         if left:
             self.store.event("warning", f"resync after rollback failed ({error}); retry {left[0]} of "
                              f"{ROLLBACK_RESYNC_RETRIES} in {ROLLBACK_RESYNC_RETRY_SECONDS} s",
@@ -680,15 +696,16 @@ class Live:
                 v["data_transferred_bytes"] = int(frac * (v.get("total_bytes") or 0))
             v["eta_seconds"] = eta
             v["sync_progress"] = round(100 * frac, 1)
-        self._update(pid, vid, fn)
+        self._update(pid, vid, fn, job)
 
     def stop(self, pid, vid):
-        job = self.jobs.get((pid, vid))
-        if job:
-            job["cancelled"] = True
-            if job["proc"] and job["proc"].poll() is None:
-                job["proc"].terminate()
-            return job["action"]
+        with self.lock:
+            job = self.jobs.get((pid, vid))
+            if job:
+                job["cancelled"] = True
+                if job["proc"] and job["proc"].poll() is None:
+                    job["proc"].terminate()
+                return job["action"]
 
     def precheck(self, plan):
         for v in plan["vms"]:
@@ -708,22 +725,29 @@ class Live:
         now = time.time()
         for p in self.store.all("plan"):
             if p.get("deleting"):   # D24: waiting for staging cleanup; start nothing else, delete when done
-                if not any(v.get("cleanup_pending") for v in p["vms"]) and not any(
-                        (p["id"], v["id"]) in self.jobs for v in p["vms"]):
-                    with self.lock:
+                with self.lock:
+                    cur = self.store.get("plan", p["id"])
+                    gone = bool(cur) and not any(v.get("cleanup_pending") or (p["id"], v["id"]) in self.jobs
+                                                 for v in cur["vms"])
+                    if gone:
                         self.store.delete("plan", p["id"])
+                if gone:
                     self.store.event("info", f"plan {p['name']} deleted after its staging disks were removed "
                                      "(target VMs are kept)", plan=p["name"])
                     self.bump()
                 continue
             if not p.get("started_at"):
-                s = (p.get("schedule") or {}).get("seed_at")
-                if p.get("armed") and s and s <= now:
+                due = lambda x: (x.get("armed") and not x.get("started_at")
+                                 and 0 < ((x.get("schedule") or {}).get("seed_at") or 0) <= now)
+                if due(p):
                     with self.lock:
-                        p["started_at"] = now
-                        for v in p["vms"]:
+                        cur = self.store.get("plan", p["id"])
+                        if not cur or not due(cur):    # edited, started or deleted since the list was read
+                            continue
+                        cur["started_at"] = now
+                        for v in cur["vms"]:
                             v["status"] = "Preparing"
-                        self.store.put("plan", self.finish(p))
+                        self.store.put("plan", self.finish(cur))
                     self.store.event("info", f"Scheduled plan {p['name']} started", plan=p["name"])
                     self.bump()
                 continue
@@ -736,7 +760,7 @@ class Live:
                 if s in ("Queued", "Preparing"):
                     steps = (["guest-prep"] if p["prep"].get("mode") == "automatic"
                              and not p["prep"].get("bypass_guest_ops") else []) + ["prep-check"]
-                    self.launch(p, v, steps, self._prepared)
+                    self._go(p, v, steps, self._prepared)
                 elif s == "Seeding":
                     # one seed at a time (T9: several at once are not tested yet). Only seeds wait here; resyncs,
                     # cutovers and rollbacks of other VMs go ahead
@@ -745,20 +769,29 @@ class Live:
                             self._update(p["id"], v["id"], lambda p_, v_: v_["status"] == "Seeding" and
                                          v_.update(phase=SEED_WAITS, stage=None))
                     else:
-                        self.launch(p, v, ["seed"], self._seeded)
+                        self._go(p, v, ["seed"], self._seeded)
                 elif s == "Ready to Cutover" and now - (v.get("last_sync_at") or 0) > resync:
-                    self.launch(p, v, ["resync"], self._seeded)
+                    self._go(p, v, ["resync"], self._seeded)
                 elif s == "Scheduled for Cutover":
                     self._scheduled(p, v, now)
                 elif s == "Completed" and self._wants_cleanup(p, v):
-                    self.launch(p, v, ["guest-cleanup"], self._cleaned)
+                    self._go(p, v, ["guest-cleanup"], self._cleaned)
                 elif s == "Cutover in Progress":
                     steps = (["discard-target", "resync"] if v.get("rolled_back") else []) + ["cutover"]
-                    self.launch(p, v, steps, self._cut, force=bool(v.get("force")))
+                    self._go(p, v, steps, self._cut)
                 elif s == "Rolling Back":
-                    self.launch(p, v, ["rollback"], self._rolled_back)
+                    self._go(p, v, ["rollback"], self._rolled_back)
                 elif s == "Testing":
-                    self.launch(p, v, ["test"], self._tested)
+                    self._go(p, v, ["test"], self._tested)
+
+    def _go(self, p, v, steps, on_done):
+        """Launch from the tick, unless the VM changed since the tick read it (an edit, a cancel, a job that just
+        ended); the next tick looks again."""
+        with self.lock:
+            cur = self.store.get("plan", p["id"])
+            cv = next((x for x in (cur or {}).get("vms", []) if x["id"] == v["id"]), None)
+            if cv == v and not cur.get("deleting"):
+                self.launch(cur, cv, steps, on_done, force=bool(cv.get("force")) and steps[-1] == "cutover")
 
     def _follow_policy(self, p, v, now):
         """D28: keep the running job's rate file at the limit in force now, so a schedule boundary or a policy edit
@@ -793,10 +826,10 @@ class Live:
             act = cutover_sched.tick_vm(cur, cv, now, ev)
             if act != "wait":
                 self.store.put("plan", self.finish(cur))
+            if act == "resync":
+                self.launch(cur, cv, ["resync"], self._seeded)
         if act != "wait":
             self.bump()
-        if act == "resync":
-            self.launch(cur, cv, ["resync"], self._seeded)
 
     @staticmethod
     def _wants_cleanup(p, v):
@@ -813,8 +846,9 @@ class Live:
     @staticmethod
     def _seeded(p, v, r):
         v.pop("resync_retries", None)
-        # a resync that ran for a scheduled cutover keeps the schedule
-        v.update(status="Scheduled for Cutover" if v["status"] == "Scheduled for Cutover" else "Ready to Cutover",
+        # only a seed changes the status. A resync keeps what is there: a schedule, or a cutover or test that was asked
+        # for while it ran and starts next
+        v.update(status="Ready to Cutover" if v["status"] == "Seeding" else v["status"],
                  seed_percent=100.0, last_sync_at=time.time(), eta_seconds=None,
                  data_transferred_bytes=v.get("total_bytes") or v.get("data_transferred_bytes", 0))
 

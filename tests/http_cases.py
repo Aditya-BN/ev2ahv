@@ -1,6 +1,7 @@
 """HTTP tests of the real app through FastAPI's test client. Run by test_http.py in a process of its own, because api.py
 reads its mode and paths at import."""
-import json, os, sys, tempfile, unittest
+import json, os, sys, tempfile, threading, time, unittest
+from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
 from fastapi.routing import APIRoute  # noqa: E402
@@ -234,6 +235,133 @@ class CancelledTest(PlanBase):
         pid = self.create("wave1")
         self.set(pid, status="Cancelled")
         self.assertEqual(self.c.delete(f"/api/v2/plans/{pid}").status_code, 200)
+
+
+class LostUpdateTest(PlanBase):
+    """Each test makes a second change arrive exactly between another one's read and write. Both must survive."""
+    def meanwhile(self, target, name, fn):
+        """The next call of target.name first lets fn run in another thread, for as long as fn is not made to wait."""
+        real, todo = getattr(target, name), [threading.Thread(target=fn)]
+        self.addCleanup(lambda t=todo[0]: t.join(10))
+        self.other = todo[0]
+
+        def hook(*a, **kw):
+            if todo:
+                t = todo.pop()
+                t.start()
+                t.join(0.5)
+            return real(*a, **kw)
+        p = mock.patch.object(target, name, hook)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def vm(self, pid, vid="db"):
+        return next(v for v in api.store.get("plan", pid)["vms"] if v["id"] == vid)
+
+    def test_a_vm_that_finishes_seeding_while_its_plan_is_edited(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Seeding")
+        self.meanwhile(api, "_build", lambda: api.worker._update(pid, "db", lambda p, v: v.update(status="Ready to Cutover")))
+        self.assertEqual(self.edit(pid, "renamed").status_code, 200)
+        self.other.join(10)
+        self.assertEqual((api.store.get("plan", pid)["name"], self.vm(pid)["status"]), ("renamed", "Ready to Cutover"))
+
+    def test_two_settings_at_once(self):
+        put = lambda **kw: self.assertEqual(self.c.put("/api/v2/settings", json=kw).status_code, 200)
+        put(resync_minutes=60, timezone="UTC")
+        self.meanwhile(api.bandwidth, "validate_policies", lambda: put(timezone="Asia/Jakarta"))
+        put(resync_minutes=30, bandwidth_policies=[])
+        self.other.join(10)
+        s = self.c.get("/api/v2/settings").json()
+        self.assertEqual((s["resync_minutes"], s["timezone"]), (30, "Asia/Jakarta"))
+
+    def test_an_environment_edited_during_its_refresh(self):
+        body = dict(name="renamed", type="everrun", address="192.0.2.9", username="u", node_addresses=["192.0.2.2"])
+        with mock.patch.object(live, "refresh", lambda *a: self.assertEqual(
+                self.c.put("/api/v2/providers/s", json=body).status_code, 200)):
+            self.assertEqual(self.c.post("/api/v2/providers/s/refresh").status_code, 409)
+        self.assertEqual(api.store.get("provider", "s")["address"], "192.0.2.9")
+
+    def after_the_list_is_read(self, fn):
+        """fn runs right after the worker's tick read all plans, so the tick works with an old copy."""
+        real = api.store.all
+
+        def all_(kind):
+            docs = real(kind)
+            patch.stop()
+            fn()
+            return docs
+        patch = mock.patch.object(api.store, "all", all_)
+        patch.start()
+        api.worker.tick()
+
+    def test_a_scheduled_plan_edited_as_its_time_comes(self):
+        pid = self.create("wave1")
+        p = api.store.get("plan", pid)
+        p.update(armed=True)
+        p["schedule"]["seed_at"] = 1.0
+        api.store.put("plan", p)
+        self.after_the_list_is_read(lambda: api.store.put("plan", dict(p, name="renamed")))
+        p = api.store.get("plan", pid)
+        self.assertEqual((p["name"], p["vms"][0]["status"]), ("renamed", "Preparing"))
+
+    def test_a_vm_cancelled_as_the_worker_wants_to_start_it(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Seeding")
+        with mock.patch.object(api.worker, "launch") as launch:
+            self.after_the_list_is_read(lambda: self.set(pid, status="Cancelled"))
+            launch.assert_not_called()
+            self.set(pid, status="Seeding")
+            api.worker.tick()
+            launch.assert_called_once()
+
+    def run_step(self, pid, step, during=lambda: None, on_event=None):
+        """One worker step with a fake engine process. `during` runs while the process does."""
+        class Proc:
+            def __init__(proc, *a, **k):
+                started.append(a[0][-1])
+                proc.stdout = proc.lines()
+
+            def lines(proc):
+                during()
+                yield 'EV2AHV {"result": {}}\n'
+
+            wait = poll = lambda proc: 0
+        started, event = [], api.store.event
+
+        def hook(sev, msg, **kw):
+            if on_event and msg.endswith("finished"):
+                on_event()
+            return event(sev, msg, **kw)
+        with mock.patch.object(live.subprocess, "Popen", Proc), mock.patch.object(api.store, "event", hook):
+            api.worker.tick()
+            for t in threading.enumerate():
+                if t.name == "job-db":
+                    t.join(20)
+        self.assertEqual(api.worker.jobs, {})
+        self.assertEqual(started, [step])
+
+    def test_a_tick_before_the_result_is_saved_does_not_start_the_step_again(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Seeding")
+        seen = []
+        self.run_step(pid, "seed", on_event=lambda: seen.append((pid, "db") in api.worker.jobs))
+        self.assertEqual((seen, self.vm(pid)["status"]), ([True], "Ready to Cutover"))
+
+    def test_cancel_wins_over_a_result_that_arrives_at_the_same_time(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Seeding")
+        cancel = lambda: self.assertEqual(self.c.post(f"/api/v2/plans/{pid}/action", json={"action": "cancel"}).status_code, 200)
+        self.run_step(pid, "seed", on_event=cancel)
+        self.assertEqual(self.vm(pid)["status"], "Cancelled")
+
+    def test_a_cutover_asked_for_during_a_resync_is_kept(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Ready to Cutover", last_sync_at=0)
+        cut = lambda: self.assertEqual(self.c.post(f"/api/v2/plans/{pid}/action", json={"action": "cutover", "force": True}).status_code, 200)
+        self.run_step(pid, "resync", during=cut)
+        self.assertEqual(self.vm(pid)["status"], "Cutover in Progress")
+        self.assertGreater(self.vm(pid)["last_sync_at"], time.time() - 60)
 
 
 class StaticTest(Base):

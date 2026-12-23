@@ -2,7 +2,7 @@
 
 Run: python -m ev2ahv_server [--mock] [--port 8443]
 """
-import asyncio, hmac, io, json, os, secrets, sys, threading, time, zipfile
+import asyncio, functools, hmac, io, json, os, secrets, sys, threading, time, zipfile
 from typing import Optional
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
@@ -36,6 +36,16 @@ app = FastAPI(title="ev2ahv API", version=__version__, docs_url="/api/v2/docs", 
 
 def bump():
     change["version"] += 1
+
+
+def locked(fn):
+    """For routes that read a plan, an environment or the settings, change it and write it back whole: the worker and
+    other requests do the same, and the one that writes last would undo the others."""
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        with lock:
+            return fn(*a, **kw)
+    return wrapper
 
 
 # ---------------------------------------------------------------- auth
@@ -217,12 +227,21 @@ def validate_provider(body: m.ProviderIn, who=Depends(user)):
 @app.post("/api/v2/providers", response_model=m.Provider)
 def add_provider(body: m.ProviderIn, who=Depends(user)):
     info = _probe(body)
-    if any(p["name"] == body.name for p in store.all("provider")):
-        raise HTTPException(409, f"An environment named {body.name} already exists")
+
+    def free():
+        if any(p["name"] == body.name for p in store.all("provider")):
+            raise HTTPException(409, f"An environment named {body.name} already exists")
+    free()
     pid = store.new_id()
     _save_secrets(pid, body)
-    doc = _new_provider(pid, body, info["version"])
-    store.put("provider", doc)
+    doc = _new_provider(pid, body, info["version"])     # slow: reads the inventory
+    with lock:
+        try:
+            free()
+        except HTTPException:
+            store.delete("provider", pid)       # its secrets
+            raise
+        store.put("provider", doc)
     store.event("info", f"{who} added environment {body.name}")
     bump()
     return _provider_out(doc)
@@ -283,23 +302,26 @@ def get_provider(pid: str, who=Depends(user)):
 
 @app.put("/api/v2/providers/{pid}", response_model=m.Provider)
 def edit_provider(pid: str, body: m.ProviderIn, who=Depends(user)):
-    p = _provider(pid)
+    _provider(pid)
     if body.password or body.api_key:
         _probe(body)
-    p.update(name=body.name, address=body.address, username=body.username, node_addresses=body.node_addresses,
-             ssh_user=body.ssh_user or "root", storage_path=body.storage_path)
-    if body.api_key:
-        p["auth"] = "api_key"
-    elif body.password:
-        p["auth"] = "password"
-    _save_secrets(pid, body)
-    store.put("provider", p)
+    with lock:
+        p = _provider(pid)
+        p.update(name=body.name, address=body.address, username=body.username, node_addresses=body.node_addresses,
+                 ssh_user=body.ssh_user or "root", storage_path=body.storage_path)
+        if body.api_key:
+            p["auth"] = "api_key"
+        elif body.password:
+            p["auth"] = "password"
+        _save_secrets(pid, body)
+        store.put("provider", p)
     store.event("info", f"{who} edited environment {p['name']}")
     bump()
     return _provider_out(p)
 
 
 @app.delete("/api/v2/providers/{pid}")
+@locked
 def delete_provider(pid: str, who=Depends(user)):
     p = _provider(pid)
     used = [pl["name"] for pl in store.all("plan")
@@ -317,9 +339,15 @@ def refresh_provider(pid: str, who=Depends(user)):
     p = _provider(pid)
     p["last_refreshed"] = time.time()
     p["status"] = "Connected"
+    asked = {k: p.get(k) for k in ("address", "username", "node_addresses", "ssh_user", "storage_path")}
     if MODE == "live":
-        _live_refresh(p)
-    store.put("provider", p)
+        _live_refresh(p)        # slow: the environment may be edited or removed meanwhile
+    with lock:
+        cur = _provider(pid)
+        if any(cur.get(k) != v for k, v in asked.items()):
+            raise HTTPException(409, "The environment was edited during the refresh. Refresh it again")
+        p["name"], p["auth"] = cur["name"], cur["auth"]
+        store.put("provider", p)
     store.event("info", f"Refreshed inventory of {p['name']}")
     bump()
     return _provider_out(p)
@@ -526,6 +554,7 @@ def checks(w, body: m.PlanIn):
 
 
 @app.post("/api/v2/plans", response_model=m.Plan)
+@locked
 def create_plan(body: m.PlanIn, who=Depends(user)):
     if any(p["name"] == body.name for p in store.all("plan")):
         raise HTTPException(409, f"A plan named {body.name} already exists")
@@ -554,10 +583,13 @@ def get_plan(pid: str, who=Depends(user)):
 
 
 @app.put("/api/v2/plans/{pid}", response_model=m.Plan)
+@locked
 def edit_plan(pid: str, body: m.PlanIn, who=Depends(user)):
     old = _plan(pid)
     if any(p["name"] == body.name and p["id"] != pid for p in store.all("plan")):
         raise HTTPException(409, f"A plan named {body.name} already exists")
+    if old.get("deleting"):
+        raise HTTPException(409, "This plan is being deleted")
     if old.get("started_at"):
         keep = {v["id"]: v for v in old["vms"]}
         if set(body.vm_ids) != set(keep):
@@ -579,6 +611,7 @@ def edit_plan(pid: str, body: m.PlanIn, who=Depends(user)):
 
 
 @app.patch("/api/v2/plans/{pid}/vms/{vid}/settings", response_model=m.Plan)
+@locked
 def patch_vm_settings(pid: str, vid: str, body: m.VmSettingsPatch, who=Depends(user)):
     """Change one VM setting of an existing plan without resending the whole plan (cbt, final_verify)."""
     doc = _plan(pid)
@@ -613,6 +646,7 @@ STAGED = ("Seeding", "Ready to Cutover", "Scheduled for Cutover", "Tested", "Com
 
 
 @app.delete("/api/v2/plans/{pid}")
+@locked
 def delete_plan(pid: str, cleanup: bool = False, who=Depends(user)):
     """D24: in live mode a plan whose VMs were seeded has staging disks on the writer (or appliance). Deleting it
     then needs cleanup=true, which removes them first (engine `cleanup`, target VMs are kept) and deletes the plan
@@ -670,6 +704,7 @@ def _start(doc, who):
 
 
 @app.post("/api/v2/plans/{pid}/start", response_model=m.Plan)
+@locked
 def start_plan(pid: str, who=Depends(user)):
     doc = _plan(pid)
     if doc.get("started_at"):
@@ -793,6 +828,7 @@ def cutover_settings(pid: str, body: m.CutoverSettingsIn, who=Depends(user)):
 
 
 @app.post("/api/v2/plans/{pid}/precheck", response_model=m.Plan)
+@locked
 def precheck(pid: str, who=Depends(user)):
     doc = _plan(pid)
     if MODE == "live":
@@ -909,6 +945,7 @@ def get_settings(who=Depends(user)):
 
 
 @app.put("/api/v2/settings")
+@locked
 def put_settings(body: dict, who=Depends(user)):
     doc = dict(current_settings())
     if "feature_snapshot_export" in body:
