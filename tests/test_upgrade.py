@@ -50,8 +50,15 @@ class Base(unittest.TestCase):
         os.makedirs(f"{a}/sbin", exist_ok=True)
         self.a = a
         self.calls = []
+        self.real_sh, up.sh = up.sh, self.guarded_sh
+
+    def guarded_sh(self, *argv, **kw):
+        """The tool may run openssl or restorecon here, but never the host's systemctl (it once enabled a unit on the bastion)."""
+        self.assertNotEqual(os.path.basename(argv[0]), "systemctl", f"a unit test reached the real {' '.join(argv)}")
+        return self.real_sh(*argv, **kw)
 
     def tearDown(self):
+        up.sh = self.real_sh
         self.tmp.cleanup()
 
     def ops(self, healthy=True, busy=False):
@@ -60,7 +67,8 @@ class Base(unittest.TestCase):
             if not healthy:
                 raise up.UpgradeError("no answer")
         return {"systemctl": lambda a: self.calls.append(("systemctl", a)), "health": health,
-                "busy": lambda: busy, "install_venv": lambda w, r: self.calls.append(("venv", os.listdir(w)))}
+                "busy": lambda: busy, "install_venv": lambda w, r: self.calls.append(("venv", os.listdir(w))),
+                "enable_units": lambda: self.calls.append(("enable_units",))}
 
     def app_text(self):
         return open(f"{self.a}/opt/app/ev2ahv/__init__.py").read()
@@ -304,6 +312,7 @@ class SignatureTest(Base):
         os.makedirs(up.P["units"], exist_ok=True)
         up.apply(b, ops=self.ops())
         self.assertTrue(os.path.exists(os.path.join(up.P["units"], "ev2ahv-upgrade.path")))
+        self.assertIn(("enable_units",), self.calls)
 
 
 class ApplyRequestTest(Base):

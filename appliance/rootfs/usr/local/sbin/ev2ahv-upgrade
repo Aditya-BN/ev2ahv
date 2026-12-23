@@ -159,7 +159,12 @@ def verify_signature(manifest, sig):
     raise UpgradeError("bundle signature does not verify against any trusted key")
 
 
-def install_units(work):
+def enable_units():
+    sh("systemctl", "daemon-reload", check=False)
+    sh("systemctl", "enable", "--now", "ev2ahv-upgrade.path", check=False)
+
+
+def install_units(work, ops):
     """Install the systemd units a bundle carries (systemd/*), so UI upgrades reach older appliances too."""
     src = os.path.join(work, "systemd")
     if not os.path.isdir(src):
@@ -174,9 +179,8 @@ def install_units(work):
         except (LookupError, PermissionError):
             pass
     relabel(*[os.path.join(P["units"], n) for n in names])
-    if names and shutil.which("systemctl"):   # absent off-appliance (CI runners)
-        sh("systemctl", "daemon-reload", check=False)
-        sh("systemctl", "enable", "--now", "ev2ahv-upgrade.path", check=False)
+    if names:
+        ops["enable_units"]()
     return names
 
 
@@ -286,7 +290,8 @@ def systemctl(action):
 
 
 def apply(bundle, force=False, ops=None):
-    ops = ops or {"systemctl": systemctl, "health": health, "busy": busy, "install_venv": install_venv}
+    ops = ops or {"systemctl": systemctl, "health": health, "busy": busy, "install_venv": install_venv,
+                  "enable_units": enable_units}
     old = current_version()
     work = tempfile.mkdtemp(prefix="ev2ahv-upgrade-", dir=P["data"])
     try:
@@ -324,7 +329,7 @@ def apply(bundle, force=False, ops=None):
                 os.chmod(P["self"], 0o755)
                 relabel(P["self"])   # copied from /var/lib: without this it keeps var_lib_t and systemd cannot run it
                 link_self()
-            install_units(work)
+            install_units(work, ops)
             sh("chown", "-R", "root:root", P["app"], check=False)
             if shutil.which("restorecon"):   # absent off-appliance (CI runners)
                 sh("restorecon", "-R", P["app"], check=False)

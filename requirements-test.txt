@@ -1,0 +1,2 @@
+# Extra packages for the unit tests only. They never go into the appliance image or an upgrade bundle.
+httpx==0.28.1
