@@ -739,7 +739,7 @@ Left in the lab: `ev2ahv-win22-app3` is ON with NGT installed and an extra empty
 
 ## 0.3.11 on the lab, 2026-12-23 (UTC; WIB = +7)
 
-Bundle and image built from branch `adit/fix-0.3.11` (commit d260b03). Not published yet.
+First build, from commit d260b03. It was replaced by the one below and never published.
 
 | Test | Result |
 |---|---|
@@ -766,7 +766,7 @@ written on `/data`.
 
 ### 0.3.11 rebuilt after the second review, same day (commit 35c86b0)
 
-This build replaces the one above.
+This build replaces the one above and is release v0.3.11 (unsigned bundle).
 
 | Test | Result |
 |---|---|
