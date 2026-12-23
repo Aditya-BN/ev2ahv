@@ -60,6 +60,9 @@ def save(store, doc_cfg, incoming):
     pw = (incoming.get("smtp") or {}).get("password")
     if pw:
         store.set_secret(SECRET_PW, str(pw))
+    elif out["smtp"]["host"] != ((doc_cfg or {}).get("smtp") or {}).get("host", "") and out["smtp"]["host"] \
+            and store.secret(SECRET_PW):
+        raise NotifyError("The SMTP server changed. Enter its password again")
     url = (incoming.get("webhook") or {}).get("url")
     if url is not None:
         url = str(url).strip()

@@ -90,6 +90,10 @@ class Store:
                 return
             self.db.execute("INSERT OR REPLACE INTO secrets VALUES(?,?)", (owner, "v1:" + self.f.encrypt(value.encode()).decode()))
 
+    def drop_secret(self, owner):
+        with _lock, self.db:
+            self.db.execute("DELETE FROM secrets WHERE owner=?", (owner,))
+
     def secret(self, owner):
         row = self.db.execute("SELECT body FROM secrets WHERE owner=?", (owner,)).fetchone()
         if not row:

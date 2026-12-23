@@ -65,7 +65,7 @@ export function EnvDialog({ existing, onClose, onDone }: { existing?: Provider; 
               </span></div>
           )}
           {!files && <Field label={!everrun && auth === 'api_key' ? 'API Key' : 'Password'}
-            hint={existing ? 'Leave empty to keep the stored secret.' : undefined}>
+            hint={existing ? 'Leave empty to keep the stored secret. Enter it again when an address changes.' : undefined}>
             <PasswordInput value={secret} onChange={setSecret} placeholder={!everrun && auth === 'api_key' ? 'Enter API key' : 'Enter password'} /></Field>}
           {everrun && (
             <Field label="Node addresses" hint="everRun node IPs used for read-only disk access. Separate with commas or spaces.">

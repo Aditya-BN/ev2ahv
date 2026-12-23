@@ -293,6 +293,37 @@ class LostUpdateTest(PlanBase):
             self.assertEqual(self.c.post("/api/v2/providers/s/refresh").status_code, 409)
         self.assertEqual(api.store.get("provider", "s")["address"], "192.0.2.9")
 
+    def test_a_stored_password_never_follows_a_new_address(self):
+        key = lambda k: api.store.secret("provider:s:" + k)
+        api.store.set_secret("provider:s:password", "old-pw")
+        self.addCleanup(api.store.drop_secret, "provider:s:password")
+        self.addCleanup(api.store.drop_secret, "provider:s:api_key")
+        body = dict(name="src", type="everrun", address="192.0.2.1", username="u", node_addresses=["192.0.2.2"])
+        put = lambda **kw: self.c.put("/api/v2/providers/s", json=dict(body, **kw)).status_code
+        with mock.patch.object(live, "probe", lambda b: {"version": "1"}):
+            self.assertEqual(put(name="renamed"), 200)
+            self.assertEqual(put(address="192.0.2.66"), 400)
+            self.assertEqual(put(node_addresses=["192.0.2.2", "192.0.2.66"]), 400)
+            self.assertEqual((api.store.get("provider", "s")["address"], key("password")), ("192.0.2.1", "old-pw"))
+            self.assertEqual(put(address="192.0.2.66", password="new-pw"), 200)
+            self.assertEqual(key("password"), "new-pw")
+            self.assertEqual(put(api_key="k"), 200)
+            self.assertEqual((key("api_key"), key("password")), ("k", None))
+            self.assertEqual(put(password="pw"), 200)           # a key left behind would still be the one in use
+            self.assertEqual((key("api_key"), key("password")), (None, "pw"))
+
+    def test_the_same_for_the_mail_and_directory_servers(self):
+        put = lambda **kw: self.c.put("/api/v2/settings", json=kw).status_code
+        old = dict(api.current_settings())
+        self.addCleanup(api.store.put, "settings", old)
+        for s in ("ldap:bind_password", api.notify.SECRET_PW):
+            self.addCleanup(api.store.drop_secret, s)
+        ldap = lambda host, **kw: put(ldap=dict(enabled=False, url=f"ldaps://{host}", **kw))
+        smtp = lambda host, **kw: put(notifications={"smtp": dict({"host": host, "from": "a@b", "to": "c@d"}, **kw)})
+        for change, secret in ((ldap, {"bind_password": "x"}), (smtp, {"password": "x"})):
+            self.assertEqual([change("one", **secret), change("one"), change("two"), change("two", **secret)],
+                             [200, 200, 422, 200])
+
     def after_the_list_is_read(self, fn):
         """fn runs right after the worker's tick read all plans, so the tick works with an old copy."""
         real = api.store.all

@@ -307,6 +307,14 @@ def edit_provider(pid: str, body: m.ProviderIn, who=Depends(user)):
         _probe(body)
     with lock:
         p = _provider(pid)
+        kept = [k for k in ("password", "api_key") if store.secret(f"provider:{pid}:{k}")]
+        moved = body.address != p["address"] or set(body.node_addresses) - set(p.get("node_addresses") or [])
+        if moved and kept and not (body.password or body.api_key):
+            raise HTTPException(400, "The address changed. Enter the password or API key again, so the stored one is "
+                                     "not sent to another system")
+        if body.password or body.api_key:       # only what was entered now stays: a stored API key is used before a password
+            for k in kept:
+                store.drop_secret(f"provider:{pid}:{k}")
         p.update(name=body.name, address=body.address, username=body.username, node_addresses=body.node_addresses,
                  ssh_user=body.ssh_user or "root", storage_path=body.storage_path)
         if body.api_key:
@@ -968,6 +976,9 @@ def put_settings(body: dict, who=Depends(user)):
             doc["ldap"] = ldap_settings_ok(cfg)
         except UserError as e:
             raise HTTPException(422, str(e))
+        if not pw and doc["ldap"].get("url") != (current_settings().get("ldap") or {}).get("url") \
+                and store.secret("ldap:bind_password"):
+            raise HTTPException(422, "The LDAP server changed. Enter the bind password again")
         if pw:
             store.set_secret("ldap:bind_password", str(pw))
         store.event("warning", f"{who} changed the LDAP sign-in settings (enabled: {doc['ldap'].get('enabled')})")
