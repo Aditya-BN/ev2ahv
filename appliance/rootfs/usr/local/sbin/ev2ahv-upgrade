@@ -301,9 +301,9 @@ def data_check(want):
         log(f"{want} predates the stored-data health check; only appinfo was checked")
         return
     try:
-        with open(P["cookie"]) as fh:
-            cookie = fh.read().strip()
-    except OSError as e:
+        with open_plain(P["cookie"]) as fh:      # the app wrote it: a link could name a file only root may read
+            cookie = fh.read(4096).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError) as e:
         raise UpgradeError(f"the new version wrote no health session ({e})")
     for path in HEALTH_PATHS:
         code, body = fetch(path, cookie)

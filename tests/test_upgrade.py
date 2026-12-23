@@ -159,6 +159,14 @@ class HealthTest(Base):
             up.apply(self.bundle, ops=self.real_health_ops())
         self.assertEqual(up.current_version(), "0.2.0")
 
+    def test_a_health_session_that_is_a_link_is_never_sent(self):
+        os.remove(up.P["cookie"])
+        write(f"{self.a}/etc/root-only", "root's secret")
+        os.symlink(f"{self.a}/etc/root-only", up.P["cookie"])
+        with self.assertRaises(up.UpgradeError):
+            up.data_check("0.3.4")
+        self.assertEqual(self.fetched, [])
+
     def test_older_bundle_only_checks_appinfo(self):
         up.data_check("0.3.2")
         self.assertEqual(self.fetched, [])
