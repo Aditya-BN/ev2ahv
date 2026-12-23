@@ -1010,12 +1010,11 @@ def notifications_test(who=Depends(admin)):
 def supportbundle(who=Depends(admin)):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("events.json", json.dumps(store.events(5000), indent=1))
-        z.writestr("plans.json", json.dumps([_plan_out(p).model_dump() for p in store.all("plan")], indent=1))
-        z.writestr("environments.json", json.dumps([_provider_out(p).model_dump() for p in store.all("provider")],
-                                                   indent=1))
+        known = [store.secret(o) for (o,) in store.db.execute("SELECT owner FROM secrets").fetchall()]
+        for name, doc in (("events", store.events(5000)), ("plans", [_plan_out(p).model_dump() for p in store.all("plan")]),
+                          ("environments", [_provider_out(p).model_dump() for p in store.all("provider")])):
+            z.writestr(name + ".json", json.dumps(_appliance.redact_doc(doc, known), indent=1))
         z.writestr("appinfo.json", json.dumps({"version": __version__, "mode": MODE, "time": time.time()}))
-        known = [store.secret(o) for (o,) in store.db.execute("SELECT owner FROM secrets")]
         import glob as _glob
         logs = _glob.glob(os.path.join(os.path.expanduser("~/.local/share/ev2ahv/ui"), "*", "*.log"))
         logs += _glob.glob("/var/log/ev2ahv/*.log")
@@ -1112,6 +1111,7 @@ def _startup():
     if MODE == "live":
         migrate_name_guard(store)
         live.migrate_engine_names(store)
+        live.remove_secret_files()
     if MODE == "mock":
         from . import mock
         mock.seed(store)

@@ -1,5 +1,5 @@
 """Appliance health: who am I on AHV, can I hot-add and remove my own disks, TLS certificate, SSH key."""
-import datetime, glob, hashlib, json, os, sqlite3, subprocess, threading, time
+import datetime, glob, hashlib, json, os, re, sqlite3, subprocess, threading, time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -252,11 +252,24 @@ def pick_provider(providers, ref=None):
 
 def redact(text, secrets_=()):
     """For support bundles: drop known secret values and anything that looks like one."""
-    import re
     for sv in secrets_:
         if sv and len(sv) >= 4:
             text = text.replace(sv, "<redacted>")
     return re.sub(r"(?i)(password|passwd|api[_-]?key|token|secret|authorization)(\W{1,3})\S+", r"\1\2<redacted>", text)
+
+
+SECRET_KEY = re.compile(r"(?i)(password|passwd|passphrase|api_?key|token|secret)$")
+
+
+def redact_doc(doc, secrets_=()):
+    """redact() for what goes into a JSON file, before it is written: there, quotes and backslashes in a secret are
+    escaped, and a plain text search would miss it."""
+    if isinstance(doc, dict):
+        return {k: "<redacted>" if v and isinstance(v, str) and SECRET_KEY.search(k) else redact_doc(v, secrets_)
+                for k, v in doc.items()}
+    if isinstance(doc, (list, tuple)):
+        return [redact_doc(v, secrets_) for v in doc]
+    return redact(doc, secrets_) if isinstance(doc, str) else doc
 
 
 def fingerprint(path):

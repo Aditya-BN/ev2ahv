@@ -1,12 +1,12 @@
 """HTTP tests of the real app through FastAPI's test client. Run by test_http.py in a process of its own, because api.py
 reads its mode and paths at import."""
-import json, os, sys, tempfile, threading, time, unittest
+import io, json, os, pathlib, sys, tempfile, threading, time, unittest, zipfile
 from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
 from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from ev2ahv import workflow  # noqa: E402
+from ev2ahv import guest as live_guest, workflow  # noqa: E402
 from ev2ahv.state import State  # noqa: E402
 from ev2ahv_server import api, appliance, live  # noqa: E402
 from ev2ahv_server.users import VIEWER_WRITES  # noqa: E402
@@ -148,7 +148,7 @@ class PlanBase(Base):
                 api.store.delete(kind, d["id"])
         wl = [{"id": n, "name": n, "os_type": "linux", "total_bytes": 1, "nics": [], "warnings": []}
               for n in ("db", "prod-db")]
-        api.store.put("provider", {"id": "s", "name": "src", "type": "everrun", "address": "192.0.2.1", "username": "u",
+        api.store.put("provider", {"id": "s", "name": "src", "type": "everrun", "role": "source", "address": "192.0.2.1", "username": "u",
                                    "node_addresses": ["192.0.2.2"], "workloads": wl})
         self.addCleanup(setattr, live.everrun, "discover", live.everrun.discover)
         live.everrun.discover = lambda name, *a, **k: {
@@ -362,6 +362,51 @@ class LostUpdateTest(PlanBase):
         self.run_step(pid, "resync", during=cut)
         self.assertEqual(self.vm(pid)["status"], "Cutover in Progress")
         self.assertGreater(self.vm(pid)["last_sync_at"], time.time() - 60)
+
+
+class SecretsTest(PlanBase):
+    PW = 'Pä"ss\\w0rd-1'      # quotes and backslashes are escaped in JSON
+
+    def files_with(self, text):
+        return [f for d, _, ns in os.walk(os.path.expanduser("~")) for f in (os.path.join(d, n) for n in ns)
+                if text.encode() in pathlib.Path(f).read_bytes()]
+
+    def test_the_windows_password_reaches_the_step_and_no_file(self):
+        p = api.store.get("provider", "s")
+        p["workloads"][0]["os_type"] = "windows"
+        api.store.put("provider", p)
+        pw = "0nly-here-" + self.PW
+        pid = self.create("wave1", prep={"mode": "automatic", "windows_password": pw})
+        plan = api.store.get("plan", pid)
+        engine = live.planlib.load(api.worker.ensure_plan(plan, dict(plan["vms"][0], address="192.0.2.5"), "seed"))
+        with mock.patch.dict(os.environ, api.worker._env(plan), clear=True):
+            self.assertEqual(live_guest.secret(engine["guest"]), pw)
+        self.assertNotIn("password_file", engine["guest"])
+        self.assertEqual(self.files_with(pw), [])
+
+    def test_password_files_of_older_versions_are_removed(self):
+        os.makedirs(live.SECRETS, exist_ok=True)
+        for n in (api.store.new_id() + ".env", api.store.new_id() + ".env.tmp", "mine.env"):
+            open(os.path.join(live.SECRETS, n), "w").close()
+        live.remove_secret_files()
+        self.assertEqual(os.listdir(live.SECRETS), ["mine.env"])
+
+    def test_the_support_bundle_holds_no_secret(self):
+        pid = self.create("wave1", prep={"mode": "automatic", "windows_password": self.PW})
+        self.set(pid, status="Failed", error=f"login with {self.PW} refused")
+        api.store.event("error", f"could not log in with {self.PW}", plan="wave1")
+        r = self.c.get("/api/v2/supportbundle")
+        self.assertEqual(r.status_code, 200, r.text[-300:])
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        for n in z.namelist():
+            text = z.read(n).decode()
+            for form in (self.PW, json.dumps(self.PW)[1:-1], json.dumps(self.PW, ensure_ascii=False)[1:-1]):
+                self.assertNotIn(form, text, n)
+        self.assertIn("could not log in with <redacted>", json.loads(z.read("events.json"))[0]["message"])
+
+    def test_a_field_named_like_a_secret_is_redacted(self):
+        got = appliance.redact_doc({"smtp_password": "x", "a": [{"api_key": "y", "token": ""}], "auth": "api_key"})
+        self.assertEqual(got, {"smtp_password": "<redacted>", "a": [{"api_key": "<redacted>", "token": ""}], "auth": "api_key"})
 
 
 class StaticTest(Base):

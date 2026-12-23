@@ -269,16 +269,12 @@ def _plan_file_workloads(d, settings=None):
 
 # ------------------------------------------------------------------ engine plans
 
-def _secret_file(plan_id, values):
-    os.makedirs(SECRETS, mode=0o700, exist_ok=True)
-    path = os.path.join(SECRETS, f"{plan_id}.env")
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        for k, v in values.items():
-            if v:
-                fh.write(f"{k}={v}\n")
-    os.replace(path + ".tmp", path)
-    return path
+def remove_secret_files():
+    """Before 0.3.11 the Windows password of a plan was also kept in ui-secrets/<plan id>.env. Steps now get it from the
+    encrypted store through their environment."""
+    for f in glob.glob(os.path.join(SECRETS, "*.env")) + glob.glob(os.path.join(SECRETS, "*.env.tmp")):
+        if re.match(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.env(\.tmp)?$", os.path.basename(f)):
+            os.remove(f)
 
 
 def engine_plan(plan, vm, src, wl, secret, settings):
@@ -389,7 +385,8 @@ def engine_plan(plan, vm, src, wl, secret, settings):
     if g.get("os") == "windows":
         g["user"] = prep.get("windows_user") or "Administrator"
         if winpw:
-            g["password_env"], g["password_file"] = "EV2AHV_WIN_PASS", _secret_file(plan["id"], {"EV2AHV_WIN_PASS": winpw})
+            g["password_env"] = "EV2AHV_WIN_PASS"       # set by Live._env, never written to disk
+            g.pop("password_file", None)
     elif g.get("os") == "linux":
         g["user"] = prep.get("linux_user") or "root"
     p["guest"] = g
@@ -538,6 +535,9 @@ class Live:
             env.update(prism_env(tgt, self.store.secret))
         if src and src["type"] == "everrun":
             env["EV2AHV_EVERRUN_PASS"] = self.store.secret(f"provider:{src['id']}:password") or ""
+        winpw = self.store.secret(f"plan:{plan['id']}:windows_password")
+        if winpw:
+            env["EV2AHV_WIN_PASS"] = winpw
         env["PYTHONPATH"] = os.path.join(ROOT, "server") + os.pathsep + ROOT
         return env
 

@@ -128,6 +128,15 @@ class Secrets(unittest.TestCase):
         self.assertEqual(ok["guest"]["prep"], "auto")
 
 
+class WinRm(unittest.TestCase):
+    def test_plain_http_without_encryption_is_refused(self):
+        from unittest import mock
+        fake = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"winrm": fake}):
+            guest.WindowsGuest("192.0.2.5", "u", "p")
+        self.assertEqual(fake.protocol.Protocol.call_args[1]["message_encryption"], "always")
+
+
 class Gating(unittest.TestCase):
     def test_cutover_refuses_on_fail_unless_forced(self):
         from ev2ahv.workflow import Migration

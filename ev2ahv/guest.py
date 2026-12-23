@@ -165,6 +165,7 @@ class WindowsGuest:
         self.host = host
         self.p = winrm.protocol.Protocol(endpoint=f"http://{host}:5985/wsman", transport="ntlm", username=user,
                                          password=password, server_cert_validation="ignore",
+                                         message_encryption="always",     # plain HTTP: refuse rather than send in clear
                                          read_timeout_sec=900, operation_timeout_sec=870)
 
     def _run(self, command, args=(), stdin=None):
