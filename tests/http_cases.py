@@ -5,7 +5,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server")]
 from fastapi.routing import APIRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from ev2ahv_server import api, appliance  # noqa: E402
+from ev2ahv import workflow  # noqa: E402
+from ev2ahv.state import State  # noqa: E402
+from ev2ahv_server import api, appliance, live  # noqa: E402
 from ev2ahv_server.users import VIEWER_WRITES  # noqa: E402
 
 PUBLIC = {("POST", "/api/v2/token"), ("POST", "/api/v2/logout"), ("GET", "/api/v2/appinfo")}
@@ -134,6 +136,104 @@ class UploadTest(Base):
         self.assertEqual(c.put("/api/v2/upgrade", content=body).status_code, 200)
         self.assertEqual(sorted(os.listdir(appliance.SPOOL)), ["bundle.tar.gz", "request.json"])
         self.assertEqual(c.put("/api/v2/upgrade", content=body).status_code, 409)   # one at a time
+
+
+class PlanBase(Base):
+    """Two everRun VMs and an AHV environment; everRun discovery is a fake, everything else is real."""
+    def setUp(self):
+        self.c = self.login("boss")
+        for kind in ("plan", "provider"):
+            for d in api.store.all(kind):
+                api.store.delete(kind, d["id"])
+        wl = [{"id": n, "name": n, "os_type": "linux", "total_bytes": 1, "nics": [], "warnings": []}
+              for n in ("db", "prod-db")]
+        api.store.put("provider", {"id": "s", "name": "src", "type": "everrun", "address": "192.0.2.1", "username": "u",
+                                   "node_addresses": ["192.0.2.2"], "workloads": wl})
+        self.addCleanup(setattr, live.everrun, "discover", live.everrun.discover)
+        live.everrun.discover = lambda name, *a, **k: {
+            "name": name, "active_host": "192.0.2.2", "vcpus": 1, "memory_mib": 1024, "firmware": "bios", "nics": [],
+            "disks": [{"dev": "vda", "path": "/mnt/x/a.img", "guest_bytes": 1 << 20}]}
+
+    def create(self, name, *vms, code=200, **kw):
+        r = self.c.post("/api/v2/plans", json=dict(name=name, source_id="s", vm_ids=vms or ["db"], **kw))
+        self.assertEqual(r.status_code, code, r.text)
+        return r.json().get("id")
+
+    def edit(self, pid, name, *vms, **kw):
+        return self.c.put(f"/api/v2/plans/{pid}", json=dict(name=name, source_id="s", vm_ids=vms or ["db"], **kw))
+
+    def set(self, pid, vid="db", **kw):
+        p = api.store.get("plan", pid)
+        p["started_at"] = 1.0
+        next(v for v in p["vms"] if v["id"] == vid).update(kw)
+        api.store.put("plan", api.finish(p))
+
+    def folder(self, pid, vid="db"):
+        """Where the engine keeps this VM's seeded data, asked the way the worker does."""
+        p = api.store.get("plan", pid)
+        v = next(v for v in p["vms"] if v["id"] == vid)
+        path = api.worker.ensure_plan(p, v, "resync")
+        return workflow.plan_dir(live.planlib.load(path)["name"])
+
+
+class PlanNameTest(PlanBase):
+    def test_renaming_a_seeded_plan_keeps_its_data(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Ready to Cutover")
+        before = self.folder(pid)
+        self.assertEqual(self.edit(pid, "wave-1").status_code, 200)
+        self.assertEqual(self.folder(pid), before)
+
+    def test_renaming_before_the_start_keeps_it_too(self):
+        pid = self.create("wave1")
+        before = self.folder(pid)            # a prep-check already ran
+        self.edit(pid, "wave-1", "db", "prod-db")
+        self.assertEqual(self.folder(pid), before)
+
+    def test_names_that_read_the_same_do_not_share_data(self):
+        self.assertNotEqual(self.folder(self.create("app", "prod-db"), "prod-db"), self.folder(self.create("app-prod", "db")))
+
+    def test_a_long_name_with_spaces_works(self):
+        pid = self.create("Wave 1, finance and all the other departments of the head office")
+        self.assertLess(len(os.path.basename(self.folder(pid))), 70)
+
+    def test_two_plans_cannot_get_one_name_by_editing(self):
+        a, _ = self.create("a"), self.create("b")
+        self.assertEqual(self.edit(a, "b").status_code, 409)
+        self.assertEqual(self.edit(a, "a").status_code, 200)
+
+    def test_plans_from_before_keep_the_name_they_seeded_under(self):
+        pid, new = self.create("wave1"), self.create("wave2")
+        for i in (pid, new):
+            p = api.store.get("plan", i)
+            del p["vms"][0]["engine"]
+            api.store.put("plan", p)
+        p = api.store.get("plan", pid)
+        path = live.plan_path(p, p["vms"][0])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("name: ui-wave1-db\n")
+        live.migrate_engine_names(api.store)
+        self.assertEqual(os.path.basename(self.folder(pid)), "ui-wave1-db")
+        self.assertTrue(api.store.get("plan", new)["vms"][0]["engine"].startswith("ui-wave2-db-"))
+        self.edit(pid, "renamed")
+        self.assertEqual(os.path.basename(self.folder(pid)), "ui-wave1-db")
+
+
+class CancelledTest(PlanBase):
+    def test_a_cancelled_vm_that_was_seeded_still_has_staging_disks(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Cancelled")
+        State(os.path.join(self.folder(pid), "state.db")).close()
+        r = self.c.delete(f"/api/v2/plans/{pid}")
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("staging disks", r.text)
+        self.assertIsNotNone(api.store.get("plan", pid))
+
+    def test_a_vm_cancelled_before_its_first_step_does_not_block(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Cancelled")
+        self.assertEqual(self.c.delete(f"/api/v2/plans/{pid}").status_code, 200)
 
 
 class StaticTest(Base):

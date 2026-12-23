@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, ROOT)
 from ev2ahv import __version__, web as oldweb  # noqa: E402  (login file + hashing shared with the CLI console)
 
-from . import bandwidth, cutover_sched, models as m  # noqa: E402
+from . import bandwidth, cutover_sched, live, models as m  # noqa: E402
 from ev2ahv import leastpriv, transport  # noqa: E402
 from .nicmap import NicMapError, resolve_nic_subnets  # noqa: E402
 from . import notify, report as reportlib  # noqa: E402
@@ -471,7 +471,7 @@ def check_nic_mapping(doc):
     return warns
 
 
-def _build(body: m.PlanIn, pid, who, created=None):
+def _build(body: m.PlanIn, pid, who, created=None, engines={}):
     src = store.get("provider", body.source_id) if body.source_id else None
     tgt = store.get("provider", body.target_id) if body.target_id else None
     wl = {w["id"]: w for w in (src or {}).get("workloads", [])}
@@ -483,7 +483,7 @@ def _build(body: m.PlanIn, pid, who, created=None):
         w = wl[i]
         vms.append({"id": i, "name": w["name"], "os_type": w["os_type"], "status": "Queued", "seed_percent": 0,
                     "data_transferred_bytes": 0, "total_bytes": w["total_bytes"], "checks": checks(w, body),
-                    "actions": []})
+                    "actions": [], "engine": engines.get(i) or live.new_engine_name(pid, body.name, w)})
     return {"id": pid, "name": body.name, "created_by": who, "created_at": created or time.time(),
             "source": {"id": src["id"], "name": src["name"]} if src else None,
             "target": {"id": tgt["id"], "name": tgt["name"]} if tgt else None,
@@ -556,12 +556,14 @@ def get_plan(pid: str, who=Depends(user)):
 @app.put("/api/v2/plans/{pid}", response_model=m.Plan)
 def edit_plan(pid: str, body: m.PlanIn, who=Depends(user)):
     old = _plan(pid)
+    if any(p["name"] == body.name and p["id"] != pid for p in store.all("plan")):
+        raise HTTPException(409, f"A plan named {body.name} already exists")
     if old.get("started_at"):
         keep = {v["id"]: v for v in old["vms"]}
         if set(body.vm_ids) != set(keep):
             raise HTTPException(409, "VMs cannot be changed after the plan has started")
     _check_vm_settings(body, old, who, body.name)
-    doc = _build(body, pid, who, created=old["created_at"])
+    doc = _build(body, pid, who, created=old["created_at"], engines={v["id"]: v.get("engine") for v in old["vms"]})
     doc["created_by"] = old["created_by"]
     if old.get("started_at"):
         doc["started_at"], doc["vms"] = old["started_at"], old["vms"]
@@ -607,7 +609,7 @@ def patch_vm_settings(pid: str, vid: str, body: m.VmSettingsPatch, who=Depends(u
 
 # VM states that may have staging disks on the writer (seeding started)
 STAGED = ("Seeding", "Ready to Cutover", "Scheduled for Cutover", "Tested", "Completed", "Failed", "Paused",
-          "Rolling Back")
+          "Rolling Back", "Cancelled")
 
 
 @app.delete("/api/v2/plans/{pid}")
@@ -620,7 +622,9 @@ def delete_plan(pid: str, cleanup: bool = False, who=Depends(user)):
             or (MODE == "live" and worker.jobs.get((pid, v["id"])))]
     if busy:
         raise HTTPException(409, "Wait for these VMs to finish: " + ", ".join(busy))
-    staged = [v for v in p["vms"] if v["status"] in STAGED and not v.get("cleaned")] if MODE == "live" else []
+    staged = [v for v in p["vms"] if v["status"] in STAGED and not v.get("cleaned")
+              # cancelled before its first step: nothing to clean, and no engine plan to do it with
+              and (v["status"] != "Cancelled" or live.has_engine_state(p, v))] if MODE == "live" else []
     if staged and not cleanup:
         raise HTTPException(409, {"message": "These VMs have staging disks on the writer: "
                                   + ", ".join(v["name"] for v in staged) + ". Delete with cleanup to remove them "
@@ -1039,7 +1043,6 @@ def spa(path: str):
 
 worker = None
 if MODE == "live":
-    from . import live
     worker = live.Live(store, lock, finish, bump)
 
 
@@ -1071,6 +1074,7 @@ def _startup():
     _health_session()
     if MODE == "live":
         migrate_name_guard(store)
+        live.migrate_engine_names(store)
     if MODE == "mock":
         from . import mock
         mock.seed(store)

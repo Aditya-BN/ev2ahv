@@ -10,12 +10,12 @@ through runner.py in a child process. A worker loop moves every VM through its p
 Job state is not kept across restarts: a VM whose job vanished is simply resumed, since every engine step can be
 rerun (sync continues from its last committed chunk, cutover skips finished steps).
 """
-import glob, json, logging, os, re, shlex, subprocess, sys, threading, time
+import glob, hashlib, json, logging, os, re, shlex, subprocess, sys, threading, time
 
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ev2ahv import credentials, everrun, everrun_api, leastpriv, plan as planlib  # noqa: E402
+from ev2ahv import credentials, everrun, everrun_api, leastpriv, plan as planlib, workflow  # noqa: E402
 from . import cutover_sched  # noqa: E402
 from ev2ahv.prism import Prism  # noqa: E402
 from . import bandwidth  # noqa: E402
@@ -298,7 +298,7 @@ def engine_plan(plan, vm, src, wl, secret, settings):
                                 storage_path=src.get("storage_path", everrun.DEFAULT_STORAGE))
         p = everrun.build_plan(info, vs.get("target_name") or vm["name"], None, "avcli",
                                writer=settings.get("writer") or DEFAULT_WRITER, disk_bus=vs.get("disk_bus") or "scsi",
-                               plan_name=f"ui-{plan['name']}-{vm['name']}", ssh_user=src.get("ssh_user", "root"),
+                               plan_name=engine_for(plan, vm), ssh_user=src.get("ssh_user", "root"),
                                storage_path=src.get("storage_path", everrun.DEFAULT_STORAGE))
         # everRun web API (no Java); the password reaches the command only through EV2AHV_EVERRUN_PASS
         api = (f"{shlex.quote(sys.executable)} -I {shlex.quote(os.path.join(ROOT, 'ev2ahv', 'everrun_api.py'))} "
@@ -400,8 +400,36 @@ def plan_path(plan, vm):
     return os.path.join(DATA, plan["id"], re.sub(r"[^\w.-]", "_", vm["id"]) + ".yaml")
 
 
+def new_engine_name(pid, plan_name, vm):
+    """Name of a VM's engine plan: its data folder, image and bitmap names. Chosen once, when the plan is first saved,
+    and stored in the VM as "engine", so renaming the plan does not lose the seeded data. The hash keeps names apart
+    that would read the same (plan app, VM prod-db and plan app-prod, VM db); the length suits a socket path."""
+    slug = lambda s, n: re.sub(r"[^A-Za-z0-9.-]", "_", s)[:n]
+    h = hashlib.sha256(f"{pid}/{vm['id']}".encode()).hexdigest()[:8]
+    return f"ui-{slug(plan_name, 24)}-{slug(vm['name'], 32)}-{h}"
+
+
+def engine_for(plan, vm):
+    return vm.get("engine") or engine_name(plan, vm) or new_engine_name(plan["id"], plan["name"], vm)
+
+
+def migrate_engine_names(store):
+    """Plans saved before 0.3.11 have no stored names. A VM whose engine plan exists keeps the name in it."""
+    for p in store.all("plan"):
+        old = [v for v in p["vms"] if not v.get("engine")]
+        for v in old:
+            v["engine"] = engine_for(p, v)
+        if old:
+            store.put("plan", p)
+
+
+def has_engine_state(plan, vm):
+    """True when an engine step has run for this VM, so it may have staging disks."""
+    return os.path.exists(os.path.join(workflow.plan_dir(engine_for(plan, vm)), "state.db"))
+
+
 def engine_name(plan, vm):
-    """Name of the VM's engine plan, or None before its first step wrote one."""
+    """Name in the VM's engine plan file, or None before its first step wrote one."""
     try:
         with open(plan_path(plan, vm)) as fh:
             return (yaml.safe_load(fh) or {}).get("name")
