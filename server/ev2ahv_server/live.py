@@ -421,8 +421,10 @@ def migrate_engine_names(store):
 
 
 def has_engine_state(plan, vm):
-    """True when an engine step has run for this VM, so it may have staging disks."""
-    return os.path.exists(os.path.join(workflow.plan_dir(engine_for(plan, vm)), "state.db"))
+    """True when an engine step has run for this VM, so it may have staging disks. The name in the engine
+    plan file counts: a plan that came from a file keeps its own name, whatever the VM has stored."""
+    name = engine_name(plan, vm) or vm.get("engine")
+    return bool(name) and os.path.exists(os.path.join(workflow.plan_dir(name), "state.db"))
 
 
 def engine_name(plan, vm):

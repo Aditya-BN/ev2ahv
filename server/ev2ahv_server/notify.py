@@ -67,11 +67,7 @@ def save(store, doc_cfg, incoming):
             u = urlparse(url)
             if u.scheme not in ("http", "https") or not u.hostname:
                 raise NotifyError("Webhook URL must start with http:// or https://")
-            try:
-                addrs = {a[4][0] for a in socket.getaddrinfo(u.hostname, None)}
-            except OSError:
-                addrs = set()       # not resolvable from here right now; the check when sending still applies
-            if any(map(blocked, addrs)):
+            if own_address(u.hostname):
                 raise NotifyError(f"Webhook address {u.hostname} is this appliance itself or a link-local address")
             store.set_secret(SECRET_URL, url)
         else:
@@ -121,6 +117,24 @@ def blocked(ip):
     a = ipaddress.ip_address(ip.split("%")[0])
     a = getattr(a, "ipv4_mapped", None) or a
     return a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast
+
+
+def own_address(host):
+    """The part of the check that needs no DNS (settings are saved with the API lock held). _connect does the rest."""
+    try:
+        host.encode("idna")
+    except UnicodeError:
+        raise NotifyError(f"Webhook host name {host[:80]} is not valid") from None
+    if host.rstrip(".") == "localhost" or host.rstrip(".").endswith((".localhost", "localhost.localdomain")):
+        return True
+    try:
+        host = socket.inet_ntoa(socket.inet_aton(host))     # also the short forms, such as 127.1
+    except OSError:
+        pass
+    try:
+        return blocked(host)
+    except ValueError:
+        return False            # a name
 
 
 def _connect(*a, **kw):

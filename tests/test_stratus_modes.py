@@ -215,6 +215,13 @@ class ExportFiles(unittest.TestCase):
         self.write("d.vhdx", "new data", age=60)
         self.assertEqual(self.convert(ok=False), "new data")      # up to date: not converted again
 
+    def test_long_plan_names_keep_their_snapshots_apart(self):
+        plans = ["ui-" + "p" * 24 + "-" + "v" * 32 + "-0000000" + c for c in "12"]
+        names = [snapexport.snapshot_name(p, x) for p in plans for x in ("seed", "final", "resync1797990203")]
+        self.assertEqual(len(set(names)), 6)
+        self.assertLessEqual(max(map(len, names)), 60)
+        self.assertEqual(snapexport.snapshot_name("app", "seed"), "ev2ahv-app-seed")
+
     def test_cleanup_only_removes_this_plans_exports(self):
         mine = ["app-seed", "app-final", "app-resync1797990203"]
         others = ["app-prod-seed", "app-prod-resync1", "my-app-seed", "app-seed.bak", "app-notes"]

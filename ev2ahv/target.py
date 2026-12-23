@@ -1,7 +1,8 @@
 """AHV staging disks on the writer VM. A device is only ever chosen by proof, never by name:
 it must be new since a baseline taken before the hot-add, exactly the right size, and unused."""
-import contextlib, fcntl, json, logging, os, threading, time
+import contextlib, fcntl, glob, json, logging, os, sqlite3, threading, time
 
+from .prism import TaskFailed
 from .state import State
 from .transport import SshTransport
 
@@ -52,6 +53,21 @@ def pick_new_device(before, after, size, known=()):
     return matches[0]
 
 
+def recorded_serials():
+    """Serials of the staging disks in every plan's state.db. A writer reached over SSH keeps no claims list."""
+    out = set()
+    for f in glob.glob(os.path.join(DATA, "*", "state.db")):
+        try:
+            st = State(f)
+            try:
+                out.update(e["serial"] for e in st.get("staging", {}).values() if e.get("serial"))
+            finally:
+                st.close()
+        except sqlite3.Error as e:
+            log.warning("cannot read %s: %s", f, e)
+    return out
+
+
 # ---- one change at a time ---------------------------------------------------
 _held = threading.local()
 
@@ -94,6 +110,9 @@ def disk_lock(timeout=900):
 # writer-attach.json holds, per writer VM, the one attach that has started and is not yet recorded in its plan. It is
 # written before the disk is added, so a failure or a kill at any point leaves a trace that the next attach settles.
 
+SETTLE_WAIT = 120       # seconds to wait for a Prism task that a killed step left running
+
+
 def _attach_file():
     return os.path.join(DATA, "writer-attach.json")
 
@@ -131,23 +150,37 @@ def _recorded(rec):
         st.close()
 
 
+def _left_behind(prism, vm, rec):
+    """Id of the disk that an unfinished attach added, or None. Size alone is no proof, so without a disk id the Prism
+    task must say that our disk was added. Raises while that task still runs: the disk may yet turn up."""
+    if rec.get("disk_id"):
+        return rec["disk_id"]
+    if not rec.get("task"):
+        log.warning("an attach stopped before Prism answered it. If a disk was added, the Health page lists it")
+        return None
+    try:
+        prism.wait_task(rec["task"], timeout=SETTLE_WAIT)
+    except TaskFailed:
+        return None
+    mine = [d["extId"] for d in prism.vm(vm).get("disks") or [] if d["extId"] not in rec["before"]
+            and int((d.get("backingInfo") or {}).get("diskSizeBytes") or 0) == rec["size"]]
+    if len(mine) > 1:
+        log.warning("cannot tell which of %s an interrupted attach left behind; none was removed", mine)
+    return mine[0] if len(mine) == 1 else None
+
+
 def settle_attach(prism, vm):
-    """Remove the disk of an attach that failed or was killed. Only a disk that is proven to be that one: the id Prism
-    gave us, or, when we died before learning it, the only disk of that exact size added since the attach started."""
+    """Remove the disk of an attach that failed or was killed, if it is certain which one that is. When this fails the
+    attach stays on record and the next one tries again."""
     with disk_lock():
         rec = pending_attaches().get(vm)
         if not rec:
             return
         if not _recorded(rec):
-            disks = {d["extId"]: int((d.get("backingInfo") or {}).get("diskSizeBytes") or 0)
-                     for d in prism.vm(vm).get("disks") or []}
-            mine = [rec["disk_id"]] if rec.get("disk_id") else \
-                [i for i, size in disks.items() if i not in rec["before"] and size == rec["size"]]
-            if len(mine) > 1:
-                log.warning("cannot tell which of %s an interrupted attach left behind; none was removed", mine)
-            elif mine:
-                log.warning("removing disk %s, left behind by an attach that did not finish", mine[0])
-                prism.remove_vm_disk(vm, mine[0])
+            disk = _left_behind(prism, vm, rec)
+            if disk:
+                log.warning("removing disk %s, left behind by an attach that did not finish", disk)
+                prism.remove_vm_disk(vm, disk)
         _set_pending(vm, None)
 
 
@@ -160,15 +193,21 @@ def attach_staging(prism, t, writer_vm, size, container=None, clone_from=None, t
         settle_attach(prism, writer_vm)
         t.rescan()      # brings back disks another plan took offline, so they are in the baseline and never look new
         before = block_devices(t)
-        rec = {"state": state, "disk": disk, "size": int(size), "disk_id": None, "time": time.time(),
+        rec = {"state": state, "disk": disk, "size": int(size), "task": None, "disk_id": None, "time": time.time(),
                "before": [d["extId"] for d in prism.vm(writer_vm).get("disks") or []]}
         _set_pending(writer_vm, rec)
+
+        def on_task(ext):
+            rec["task"] = ext
+            _set_pending(writer_vm, rec)
+        old = recorded_serials()
         try:
-            disk_id = rec["disk_id"] = prism.add_disk(writer_vm, size, container=container, clone_from=clone_from)
+            disk_id = rec["disk_id"] = prism.add_disk(writer_vm, size, container=container, clone_from=clone_from,
+                                                      on_task=on_task)
             _set_pending(writer_vm, rec)
             deadline = time.time() + timeout
             while True:
-                after, known = block_devices(t), t.claimed()
+                after, known = block_devices(t), t.claimed() | old
                 new = new_devices(before, after, known)
                 if new and all(d.get("serial") for d in new):
                     break

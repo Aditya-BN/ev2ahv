@@ -269,6 +269,9 @@ def apply_request(ops=None, apply_fn=None):
         except UpgradeError as e:
             _status(state="failed", message=str(e), by=by, version=current_version())
             return False
+        except Exception as e:           # a bug or a failed command: never leave the page on "running"
+            _status(state="failed", message=f"{type(e).__name__}: {e}", by=by, version=current_version())
+            raise
         _status(state="done", message=f"upgraded; backup in {bdir}", by=by, version=current_version())
         return True
     finally:
@@ -347,10 +350,10 @@ def apply(bundle, force=False, ops=None, allow_unsigned=False):
 
         check_state_path()
         bdir = os.path.join(root_dir("backups"), time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + old)
-        os.makedirs(bdir, mode=0o700)
-        log(f"stopping {SERVICE}; backup in {bdir}")
-        ops["systemctl"]("stop")
         try:
+            os.makedirs(bdir, mode=0o700)
+            log(f"stopping {SERVICE}; backup in {bdir}")
+            ops["systemctl"]("stop")
             check_state_path()   # again: the app could still change it until it stopped
             if os.path.isdir(P["state"]):
                 shutil.copytree(P["state"], os.path.join(bdir, "state"), symlinks=True)
@@ -433,8 +436,13 @@ def _restore(bdir, ops):
         raise UpgradeError(f"refusing to restore from {bdir}: not inside {root}")
     if not os.path.isdir(os.path.join(bdir, "app")):   # check before anything is stopped or deleted
         raise UpgradeError(f"backup {bdir} has no app directory; nothing was changed")
-    ops["systemctl"]("stop")
     check_state_path()
+    ops["systemctl"]("stop")
+    try:
+        check_state_path()   # again: the app could still change it until it stopped
+    except UpgradeError:
+        ops["systemctl"]("start")
+        raise
     replace_tree(os.path.join(bdir, "app"), P["app"])
     if os.path.isdir(os.path.join(bdir, "venv")):
         replace_tree(os.path.join(bdir, "venv"), P["venv"])

@@ -231,6 +231,17 @@ class CancelledTest(PlanBase):
         self.assertIn("staging disks", r.text)
         self.assertIsNotNone(api.store.get("plan", pid))
 
+    def test_the_same_for_a_plan_file_that_has_its_own_name(self):
+        pid = self.create("wave1")
+        self.set(pid, status="Cancelled")
+        p = api.store.get("plan", pid)
+        path = live.plan_path(p, p["vms"][0])
+        self.folder(pid)
+        doc = live.planlib.load(path)
+        live.planlib.dump(dict(doc, name="from-file"), path)
+        State(os.path.join(workflow.plan_dir("from-file"), "state.db")).close()
+        self.assertEqual(self.c.delete(f"/api/v2/plans/{pid}").status_code, 409)
+
     def test_a_vm_cancelled_before_its_first_step_does_not_block(self):
         pid = self.create("wave1")
         self.set(pid, status="Cancelled")

@@ -168,6 +168,14 @@ class NotifyTest(unittest.TestCase):
                 notify.save(self.store, None, {"webhook": {"url": f"http://{host}:{port}/x"}})
         notify.save(self.store, None, {"webhook": {"url": "https://192.0.2.7/x"}})      # a normal address is fine
 
+    def test_saving_a_webhook_asks_no_dns(self):
+        """Settings are saved with the API lock held, and a slow DNS server would hold up everything else."""
+        with mock.patch.object(notify.socket, "getaddrinfo", side_effect=AssertionError("asked DNS")):
+            notify.save(self.store, None, {"webhook": {"url": "https://hooks.example.com/x"}})
+            for bad in ("a..b", "x" * 64 + ".example.com"):
+                with self.assertRaises(notify.NotifyError, msg=bad):
+                    notify.save(self.store, None, {"webhook": {"url": f"https://{bad}/x"}})
+
     def test_webhook_that_only_later_points_at_the_appliance(self):
         self.store.set_secret(notify.SECRET_URL, f"http://127.0.0.1:{self.hook.server_address[1]}/hook")
         res = dict(notify.deliver(self.store, "ready", "p", "v"))

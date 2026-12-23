@@ -53,8 +53,12 @@ class World:
         return {"disks": [{"extId": d["id"], "backingInfo": {"diskSizeBytes": d["size"]},
                            "diskAddress": {"busType": "SCSI", "index": i}} for i, d in enumerate(self.look()["disks"])]}
 
-    def add_disk(self, vm, size, container=None, clone_from=None):
+    def add_disk(self, vm, size, container=None, clone_from=None, on_task=None):
+        on_task("task-1")
         return self.put(None, size, by=self.plan)
+
+    def wait_task(self, task, timeout):
+        """Every task has succeeded, unless a test says otherwise."""
 
     def remove_vm_disk(self, vm, disk):
         with self.world() as w:

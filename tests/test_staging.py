@@ -1,10 +1,13 @@
 """Staging disks: a step must always get the disk it added, whatever other steps do to the writer at the same time,
 and an attach that fails or is killed must not leave a disk behind."""
 import json, os, signal, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE), os.path.join(os.path.dirname(HERE), "server")]
 from disk_world import World, attach  # noqa: E402
 from ev2ahv import target as tgt  # noqa: E402
+from ev2ahv.credentials import Credentials  # noqa: E402
+from ev2ahv.prism import Prism, PrismError, TaskFailed  # noqa: E402
 from ev2ahv.state import State  # noqa: E402
 
 
@@ -62,6 +65,19 @@ class OneProcess(Base):
         self.w.claimed = set
         self.test_an_offline_disk_that_comes_back_is_not_the_new_one()
 
+    def test_one_that_comes_back_late_on_a_writer_without_a_claims_list(self):
+        os.mkdir(os.path.join(self.d, "a"))
+        attach(self.w, "a/state", 20)
+        self.w.offline("/by-id/S2")
+        self.w.claimed, rescan, n = set, self.w.rescan, []
+
+        def late():                     # the first rescan does not find it, the next ones do
+            n.append(1)
+            if len(n) > 1:
+                rescan()
+        self.w.rescan = late
+        self.assertEqual(attach(self.w, "b", 20), ("id-3", "/by-id/S3"))
+
     def test_an_offline_disk_that_comes_back_late_is_known_by_its_claim(self):
         dev = lambda n, s: {"name": n, "serial": s, "size": 20, "mountpoint": None}
         after = {"sdb": dev("sdb", "OLD"), "sdc": dev("sdc", "NEW")}
@@ -98,12 +114,44 @@ class OneProcess(Base):
         return ids
 
     def test_killed_before_it_knew_the_disk(self):
-        ids = self.killed(None, 20, 30)
+        ids = self.killed(None, 20, 30, task="t")
         self.assertEqual(self.w.look()["log"], ["removed " + ids[0]])      # the 30 is somebody else's
 
     def test_nothing_is_removed_in_doubt(self):
-        self.killed(None, 20, 20)
+        self.killed(None, 20, 20, task="t")
         self.assertEqual(self.w.look()["log"], [])
+
+    def test_a_disk_somebody_else_added_stays_when_ours_was_never_asked_for(self):
+        self.killed(None, 20)
+        self.assertEqual(self.w.look()["log"], [])
+
+    def test_the_same_when_prism_refused_ours(self):
+        with mock.patch.object(self.w, "wait_task", side_effect=TaskFailed("no space")):
+            self.killed(None, 20, task="t")
+        self.assertEqual(self.w.look()["log"], [])
+
+    def test_a_disk_that_prism_is_still_adding_is_not_forgotten(self):
+        with mock.patch.object(self.w, "wait_task", side_effect=PrismError("timed out")):
+            with self.assertRaises(PrismError):
+                self.killed(None, task="t")
+            with self.assertRaises(PrismError):
+                attach(self.w, "a", 20)                 # not while another disk may turn up
+        late = self.w.put(None, 20, by="late")
+        attach(self.w, "a", 20)
+        self.assertEqual(self.w.look()["log"], ["removed " + late])
+
+    def test_the_task_is_on_record_before_the_wait(self):
+        p, seen = Prism(Credentials("h", api_key="k")), []
+        p._owned_vm = lambda *a, **k: ({"name": "w", "disks": []}, "e")
+        p._call = lambda *a, **k: ({"data": {"extId": "t9"}}, {})
+        p.wait_task = lambda ext, timeout: (_ for _ in ()).throw(PrismError(f"{ext} timed out after {seen}"))
+        with self.assertRaisesRegex(PrismError, r"t9 timed out after \['t9'\]"):
+            p.add_disk("vm", 20, on_task=seen.append)
+        add = self.w.add_disk
+        self.w.add_disk = lambda *a, on_task, **k: (on_task("t9"), seen.append(tgt.pending_attaches()["vm"]["task"]),
+                                                    add(*a, on_task=lambda t: None, **k))[2]
+        attach(self.w, "a", 20)
+        self.assertEqual(seen, ["t9", "t9"])
 
     def test_killed_right_after_the_plan_recorded_it(self):
         st = State(os.path.join(self.d, "a.db"))

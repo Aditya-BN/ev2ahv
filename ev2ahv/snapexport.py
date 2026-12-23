@@ -13,7 +13,7 @@ See docs/snapshot-export.md.
 The avcli flags below follow the Stratus CLI pages (see docs/research/stratus-support.md); create/delete flags are not
 verified on a real system yet, so every command is logged in full and `source.export.create_args` can override them.
 """
-import json, logging, os, re, shlex, time
+import hashlib, json, logging, os, re, shlex, time
 import xml.etree.ElementTree as ET
 
 from .readers import ExportReader
@@ -24,7 +24,11 @@ SAFE = re.compile(r"^[\w.-]+$")
 
 
 def snapshot_name(plan, label):
-    return f"ev2ahv-{plan}-{label}"[:60]
+    """At most 60 characters. A long plan name is shortened, never the label: seed and final must stay different."""
+    room = 60 - len(f"ev2ahv--{label}")
+    if len(plan) > room:
+        plan = f"{plan[:room - 9]}-{hashlib.sha256(plan.encode()).hexdigest()[:8]}"
+    return f"ev2ahv-{plan}-{label}"
 
 
 def avcli_prefix(user):

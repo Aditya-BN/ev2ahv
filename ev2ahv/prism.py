@@ -15,6 +15,10 @@ class NotOwned(PrismError):
     pass
 
 
+class TaskFailed(PrismError):
+    """The task ended without doing its work."""
+
+
 class Prism:
     def __init__(self, creds, dry_run=False, extra_owned=()):
         self.c, self.dry_run = creds, dry_run
@@ -62,13 +66,16 @@ class Prism:
         ext = (doc.get("data") or {}).get("extId")
         if not ext:
             raise PrismError(f"no task id in response: {json.dumps(doc)[:400]}")
+        return self.wait_task(ext, timeout)
+
+    def wait_task(self, ext, timeout=900):
         deadline = time.time() + timeout
         while time.time() < deadline:
             t = self.get(f"/prism/v4.0/config/tasks/{ext}")["data"]
             if t.get("status") == "SUCCEEDED":
                 return t
             if t.get("status") in ("FAILED", "CANCELED"):
-                raise PrismError(f"task {ext} {t['status']}: {self._task_error(ext, t)}")
+                raise TaskFailed(f"task {ext} {t['status']}: {self._task_error(ext, t)}")
             time.sleep(2)
         raise PrismError(f"task {ext} timed out")
 
@@ -200,8 +207,9 @@ class Prism:
             return
         self.wait(self._call("POST", f"{VMS}/{vm_id}/$actions/{action}", None, etag)[0])
 
-    def add_disk(self, vm_id, size_bytes, container=None, bus="SCSI", index=None, clone_from=None):
-        """Add an empty disk, or a clone of `clone_from` (from disk_ref). Returns its extId."""
+    def add_disk(self, vm_id, size_bytes, container=None, bus="SCSI", index=None, clone_from=None, on_task=None):
+        """Add an empty disk, or a clone of `clone_from` (from disk_ref). Returns its extId. on_task gets the id of the
+        Prism task as soon as there is one, before waiting for it."""
         vm, etag = self._owned_vm(vm_id, disk_ok=True)
         before = {d["extId"] for d in vm.get("disks") or []}
         used = {d["diskAddress"]["index"] for d in vm.get("disks") or []
@@ -216,7 +224,10 @@ class Prism:
         if self.dry_run:
             log.info("[dry-run] add %s-byte disk to %s at %s.%s", size_bytes, vm["name"], bus, index)
             return None
-        self.wait(self._call("POST", f"{VMS}/{vm_id}/disks", body, etag)[0])
+        doc = self._call("POST", f"{VMS}/{vm_id}/disks", body, etag)[0]
+        if on_task and (doc.get("data") or {}).get("extId"):
+            on_task(doc["data"]["extId"])
+        self.wait(doc)
         after = {d["extId"]: d for d in self.vm(vm_id).get("disks") or []}
         new = [d for d in after if d not in before]
         if len(new) != 1:

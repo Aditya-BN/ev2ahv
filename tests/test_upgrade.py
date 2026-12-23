@@ -1,5 +1,5 @@
 """D7: upgrade bundle and ev2ahv-upgrade apply/rollback on a fake appliance tree."""
-import importlib.machinery, importlib.util, json, os, sqlite3, sys, tarfile, tempfile, unittest
+import importlib.machinery, importlib.util, json, os, shutil, sqlite3, subprocess, sys, tarfile, tempfile, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "server"), os.path.join(ROOT, "tools")]
 import make_bundle  # noqa: E402
@@ -426,6 +426,32 @@ class BackupFailsTest(Base):
         self.assertEqual(up.backups(), [])
 
 
+class StopFailsTest(Base):
+    def ops(self, **kw):
+        def systemctl(action):
+            self.calls.append(("systemctl", action))
+            if action == "stop":
+                raise subprocess.CalledProcessError(1, "systemctl stop")
+        return dict(super().ops(**kw), systemctl=systemctl)
+
+    def test_a_service_that_does_not_stop_leaves_no_empty_backup(self):
+        with self.assertRaises(up.UpgradeError):
+            up.apply(self.bundle, ops=self.ops())
+        self.assertEqual((up.backups(), self.app_text()), ([], "v = 'old'\n"))
+        self.assertEqual(self.calls[-1], ("systemctl", "start"))
+
+    def test_status_never_stays_on_running(self):
+        write(os.path.join(up.P["spool"], "request.json"), "{}")
+        shutil.copy(self.bundle, os.path.join(up.P["spool"], "bundle.tar.gz"))
+
+        def crash(*a, **k):
+            raise subprocess.CalledProcessError(1, "chown")
+        with self.assertRaises(subprocess.CalledProcessError):
+            up.apply_request(apply_fn=crash)
+        with open(os.path.join(up.P["root"], "status.json")) as fh:
+            self.assertEqual(json.load(fh)["state"], "failed")
+
+
 class OldBackupsTest(Base):
     """0.3.10 and older kept backups in the app user's directory. rollback must find them, and only the real ones."""
     def old(self, name, version):
@@ -457,6 +483,24 @@ class OldBackupsTest(Base):
                                    if "adopt-" in str(p) else real(p, *a, **k))
         with mock.patch.object(up.os, "lstat", fake):
             self.assertEqual(up.backups(), [])
+
+    def test_a_refused_rollback_leaves_the_app_running(self):
+        self.old("20261201T010101Z-0.3.10", "0.3.10")
+        ops, elsewhere = self.ops(), os.path.join(self.tmp.name, "elsewhere")
+        os.mkdir(elsewhere)
+        up.P["state"] = f"{self.a}/var/share/state"
+
+        def swap(action):               # the app swaps its directory just before it stops
+            self.calls.append(action)
+            if action == "stop":
+                os.symlink(elsewhere, f"{self.a}/var/share")
+        with self.assertRaises(up.UpgradeError):
+            up.rollback(ops=dict(ops, systemctl=swap))
+        self.assertEqual(self.calls, ["stop", "start"])
+        self.calls.clear()
+        with self.assertRaises(up.UpgradeError):        # already swapped: not even stopped
+            up.rollback(ops=dict(ops, systemctl=swap))
+        self.assertEqual((self.calls, self.app_text()), ([], "v = 'old'\n"))
 
     def test_a_linked_state_directory_is_refused(self):
         import shutil
