@@ -1,47 +1,36 @@
-# Unit tests, API contract and web type check. No lab access: nothing here talks to Prism or everRun.
-name: ci
-on:
-  push:
-  pull_request:
+name: tmp-flake-check
+on: push
 permissions:
   contents: read
 jobs:
-  python:
+  suite:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"   # the appliance venv's Python
-      - run: pip install -r appliance/requirements.txt -r requirements-test.txt
-      - name: unit tests
-        run: python -m unittest discover -s tests -v
-      - name: web/openapi.json matches the server models
-        run: python tools/gen_openapi.py --check
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: shellcheck (every shell script, warnings and above)
-        run: tools/lint.sh
-      - name: PSScriptAnalyzer (PowerShell scripts)
-        shell: pwsh
-        run: |
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
-          $r = Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Settings tools/PSScriptAnalyzerSettings.psd1 }
-          $r | Format-Table -AutoSize
-          if ($r) { exit 1 }
-  web:
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+          python-version: "3.12"
+      - run: pip install -q -r appliance/requirements.txt -r requirements-test.txt
+      - run: mkdir -p out && python tmpci/timed.py out/new.json || true
+      - if: matrix.n == 0
+        run: git worktree add ../old 24b0358 && cd ../old && python "$GITHUB_WORKSPACE/tmpci/timed.py" "$GITHUB_WORKSPACE/out/old.json" || true
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run build
+          name: r${{ matrix.n }}
+          path: out
+  sum:
+    needs: suite
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - run: python3 tmpci/agg.py
