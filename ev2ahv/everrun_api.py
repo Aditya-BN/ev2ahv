@@ -1,11 +1,12 @@
 """everRun power control over its web API (DOH, the XML API the portal and avcli use). Stdlib only, no Java.
 
     EV2AHV_EVERRUN_PASS=... python3 everrun_api.py --host 10.12.136.153 --user admin status|stop|start|poweroff VM
+    ... everrun_api.py --host 10.12.136.153 --user admin license
 
 status prints running / stopped / <other everRun state>. Verified on everRun 8.1.1: login, watch, vm stop, vm start.
 everRun stores "/" in passwords as "\\/", so the password is escaped the same way before login.
 """
-import argparse, http.cookiejar, os, ssl, sys, urllib.request
+import argparse, http.cookiejar, json, os, ssl, sys, urllib.request
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
@@ -65,6 +66,18 @@ class EverRun:
         """The everRun release, e.g. "8.1.1-285" (supernova/version in the watch output), or "" if absent."""
         return (self.call("supernova", "<watch/>").findtext(".//supernova/version") or "").strip()
 
+    def license(self):
+        """{"start_allowed": True | False | None, "type": "trial", "expires": epoch seconds or None}. None means everRun
+        did not say. start_allowed is everRun's own answer to "may a stopped VM be started"; without a valid license
+        running VMs keep running, but a start is refused with CANNOT_START_DOMAIN_NOT_LICENSED."""
+        r = self.call("supernova", "<watch/>")
+        allowed = (r.findtext(".//licensepanel/startvms-allowed") or "").strip().lower()
+        lic = r.find(".//license[@id]")
+        text = lambda tag: (lic.findtext(tag) or "").strip() if lic is not None else ""
+        exp = text("expiration")
+        expires = int(exp) // 1000 if text("expires").lower() == "true" and exp.isdigit() else None
+        return {"start_allowed": {"true": True, "false": False}.get(allowed), "type": text("type"), "expires": expires}
+
     def state(self, name):
         return self.vm(name).findtext("state")
 
@@ -76,7 +89,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--host", required=True)
     ap.add_argument("--user", default="admin")
-    ap.add_argument("action", choices=("status", "stop", "start", "poweroff", "list"))
+    ap.add_argument("action", choices=("status", "stop", "start", "poweroff", "list", "license"))
     ap.add_argument("vm", nargs="?")
     a = ap.parse_args(argv)
     pw = os.environ.get("EV2AHV_EVERRUN_PASS")
@@ -86,6 +99,8 @@ def main(argv=None):
     if a.action == "list":
         for name, v in sorted(e.vms().items()):
             print(name, v.findtext("state"), v.findtext("availability"))
+    elif a.action == "license":
+        print(json.dumps(e.license()))
     elif a.action == "status":
         print(e.state(a.vm))
     else:

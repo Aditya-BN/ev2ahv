@@ -1,6 +1,6 @@
 """The migration workflow. Every step is idempotent and records progress in SQLite.
 The source is only ever read, stopped and started. It is never modified or deleted."""
-import base64, contextlib, copy, fcntl, logging, os, re, shlex, socket, subprocess, time
+import base64, contextlib, copy, fcntl, json, logging, os, re, shlex, socket, subprocess, time
 
 from . import builder, cbt, engine, guest as guestlib, ngt as ngtlib, target as tgt
 from .readers import make_reader
@@ -10,6 +10,7 @@ from .transport import BlockdTransport, BlockEndpoint, LocalTransport, SshTransp
 
 log = logging.getLogger("ev2ahv.workflow")
 DATA_DIR = os.path.expanduser(os.environ.get("EV2AHV_DATA", "~/.local/share/ev2ahv"))
+LICENSE_CHECK = "everRun license"
 STEPS = ("stopped", "synced", "quiesced", "created", "powered", "verified", "converted", "ngt")
 
 
@@ -329,6 +330,7 @@ class Migration:
                 finally:
                     r.close()
             check(f"Source disk {d['name']}", src)
+        checks += self.license_checks()
         checks += self.guest_checks()
         # after the guest checks: they read the facts that decide whether the VM boots on SCSI directly (D9)
         if self.wants_conversion() and (self.p.get("guest") or {}).get("os") == "windows":
@@ -502,8 +504,10 @@ class Migration:
     def _source_power(self, action):
         power = self.p["source"].get("power") or {}
         cmd = power.get(action)
-        if not cmd:
-            return None
+        return self._source_run(cmd) if cmd else None
+
+    def _source_run(self, cmd):
+        power = self.p["source"].get("power") or {}
         shell = LocalTransport() if power.get("local") else self.source_shell()
         return shell.run(cmd, timeout=int(power.get("timeout", 300))).strip()
 
@@ -514,6 +518,55 @@ class Migration:
         if not re.search(r"[a-z]{3}", out, re.I):
             raise RuntimeError(f"cannot read the source power state from {out!r}. Check source.power.status")
         return bool(re.search(r"\b(stopped|shut ?off|off)\b", out, re.I))
+
+    def everrun_license(self):
+        """What everRun says about its license (everrun_api.EverRun.license), or None when this plan does not use the
+        everRun web API. The command comes from source.power.status, so plans written by older versions have it too."""
+        cmd = (self.p["source"].get("power") or {}).get("status") or ""
+        argv = shlex.split(cmd)
+        if len(argv) < 3 or argv[-2] != "status" or not any(a.endswith("everrun_api.py") for a in argv):
+            return None
+        at = cmd.index(" status ", cmd.index("everrun_api.py"))
+        return json.loads(self._source_run(cmd[:at] + " license"))
+
+    @staticmethod
+    def _license_text(lic):
+        text = "everRun " + (f"{lic['type']} " if lic.get("type") else "") + "license"
+        if lic.get("expires"):
+            verb = "expired" if lic["expires"] < time.time() else "expires"
+            text += time.strftime(f", {verb} %Y-%m-%d %H:%M UTC", time.gmtime(lic["expires"]))
+        return text
+
+    def license_checks(self):
+        """FAIL (so no cutover without force) when everRun may not start VMs and a rollback would need that. Only a WARN
+        when a rollback leaves the source off, or when the license cannot be read."""
+        try:
+            lic = self.everrun_license()
+        except Exception as e:
+            return [{"name": LICENSE_CHECK, "status": "WARN", "detail": f"cannot read the license: {str(e)[:250]}"}]
+        if lic is None:
+            return []
+        if lic.get("start_allowed") is None:
+            return [{"name": LICENSE_CHECK, "status": "WARN",
+                     "detail": "everRun does not say if it may start VMs. Check the license on the everRun console"}]
+        if lic["start_allowed"]:
+            return [{"name": LICENSE_CHECK, "status": "PASS", "detail": self._license_text(lic)}]
+        return [{"name": LICENSE_CHECK, "status": "FAIL" if self._starts_source() else "WARN",
+                 "detail": f"{self._license_text(lic)}: everRun does not start stopped VMs now, so a rollback could not "
+                           "start the source. Do not shut the source down before everRun has a valid license"}]
+
+    def _starts_source(self):
+        """False when a rollback leaves the source off (the plan has no start command)."""
+        return bool(((self.p.get("source") or {}).get("power") or {}).get("start"))
+
+    def check_source_can_start(self):
+        """Before a rollback powers off the AHV VM: everRun must be able to start the source again."""
+        if not self._starts_source():
+            return
+        lic = self.everrun_license()
+        if lic and lic.get("start_allowed") is False and self.source_stopped():
+            raise RuntimeError(f"{self._license_text(lic)}: everRun would refuse to start the source. The rollback did "
+                               "not start and the AHV VM was not touched. Install a valid everRun license, then retry")
 
     def stop_source(self, assume_stopped=False):
         state = self.source_stopped()
@@ -829,6 +882,7 @@ class Migration:
         if self.dry_run:
             log.info("[dry-run] power off %s, start source", self.p["target"]["vm_name"])
             return {"dry_run": True}
+        self.check_source_can_start()
         if vm_id:
             self.prism.power(vm_id, "power-off")
             # Same MAC and IP: never start the source while the AHV copy may still be on.

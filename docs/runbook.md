@@ -71,6 +71,8 @@ docs/results.md.
     python3 -m ev2ahv rollback <plan>
 
 Powers off the AHV VM, waits until Prism reports it OFF, then starts the source. Nothing is deleted.
+everRun starts a stopped VM only with a valid license. Without one, rollback stops before it touches the AHV VM, and
+prep-check shows "everRun license" as FAIL, which blocks cutover (WARN when a rollback leaves the source off).
 **Data written on AHV after cutover is not copied back.** To try again:
 
     python3 -m ev2ahv discard-target <plan>
