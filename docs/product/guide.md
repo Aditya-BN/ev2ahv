@@ -940,7 +940,7 @@ Choose **Support bundle** in the left rail (admins; contents and redaction in 10
 Open a plan that has started and choose **Download report**, or use the same button on a completed VM in the migration progress view. The report is a clean page you can hand to the customer. It shows:
 
 - the plan summary: source and target environments, who created and started the plan, schedule and settings;
-- for each VM: a timeline (seed, each resync, cutover, rollback), data copied and sent, downtime, the final sync and how it was verified, the prep-check results, the power and IP check after cutover, and the target VM;
+- for each VM: every step with who asked for it, start, end, duration and result; every cutover with its downtime, also the ones that were rolled back; a timeline (seed, cutover, rollback; runs of routine resyncs are one line), data copied and sent, downtime, the final sync and how it was verified, the prep-check results, the power and IP check after cutover, and the target VM;
 - the audit trail and the appliance version.
 
 Formats: **HTML** (opens in a new tab; use its **Print / Save as PDF** button), **Print / Save as PDF** (the same page; the appliance cannot make PDF files itself, so your browser does it), and **CSV** (one row per VM). Passwords and tokens are removed, the same way as in the support bundle. The times use the timezone in Appliance Settings.

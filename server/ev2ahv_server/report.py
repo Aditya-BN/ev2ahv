@@ -16,10 +16,17 @@ from . import appliance
 
 STEP_LABEL = {"seed": "Seed", "resync": "Resync", "cutover": "Cutover", "rollback": "Rollback", "test": "Test migration",
               "guest-prep": "Guest preparation", "prep-check": "Prep-check", "discard-target": "Discard target VM",
-              "discard-test": "Discard test VM"}
+              "discard-test": "Discard test VM", "guest-cleanup": "Guest cleanup", "cleanup-staging": "Remove staging disks"}
 STARTED = re.compile(r"^([\w-]+) started$")
 FINISHED = re.compile(r"^([\w+ -]+) finished$")
 FAILED = re.compile(r"^([\w-]+) failed: (.*)$")
+STOPPED = re.compile(r"^([\w-]+) interrupted by a service stop")
+RESYNC_RETRY = re.compile(r"^resync after rollback failed \((.*)\); retry ")
+REQUEST = re.compile(r"^(\S+): (cutover|rollback|cancel|pause|resume|retry|test|discard|resync|complete) ")
+SCHEDULED = re.compile(r"^(\S+) scheduled the cutover of ")
+# the steps each request leads to; anything else runs by itself
+ASKED = {"cutover": {"discard-target", "resync", "cutover"}, "rollback": {"rollback"}, "test": {"test"},
+         "discard": {"discard-test"}, "resync": {"resync"}}
 SKIP = re.compile(r"^(Mock data loaded|Prep-check requested)")
 BRAND = "#6750a4"
 
@@ -68,11 +75,89 @@ def timeline(events, vm_name):
             label = " + ".join(STEP_LABEL.get(x.strip(), x.strip()) for x in mt.group(1).split(" + ")) + " finished"
         elif (mt := FAILED.match(msg)):
             label, detail = STEP_LABEL.get(mt.group(1), mt.group(1)) + " failed", mt.group(2)
-        elif (mt := re.match(r"^(\S+): (cutover|rollback|cancel|pause|resume|retry|test|discard|resync|complete) ", msg)):
+        elif (mt := REQUEST.match(msg)):
             label, detail = {"cutover": "Cutover requested", "rollback": "Rollback requested"}.get(
                 mt.group(2), mt.group(2).capitalize() + " requested"), "by " + mt.group(1)
         out.append({"time": e["time"], "severity": e["severity"], "label": label, "detail": detail, "raw": msg})
     return out
+
+
+def fold_resyncs(rows, text):
+    """Runs of more than one resync become a single row, so weeks of routine resyncs do not hide the rest. text(row) is
+    the event message. The row that stands for a run has "resyncs" (how many finished) and "until"."""
+    out, run = [], []
+
+    def flush():
+        n = sum(1 for r in run if text(r) == "resync finished")
+        if n > 1:
+            row = dict(run[0], resyncs=n, until=run[-1]["time"])
+            if len({r.get("vm") for r in run}) > 1:
+                row["vm"] = None        # the audit trail mixes VMs
+            out.append(row)
+        else:
+            out.extend(run)
+        run.clear()
+    for r in rows:
+        if text(r) in ("resync started", "resync finished"):
+            run.append(r)
+            continue
+        # the start of a resync that did not finish stays with what happened to it
+        last = run.pop() if run and text(run[-1]) == "resync started" else None
+        flush()
+        out.extend([last] if last else [])
+        out.append(r)
+    flush()
+    return out
+
+
+def steps(events, vm_name):
+    """What ran for one VM: step, who asked for it, start, end and result. Runs of automatic resyncs are one entry with
+    "count". "by" is empty for a step ev2ahv started by itself."""
+    out, cur, asked = [], None, {}
+
+    def close(when, result, detail=""):
+        nonlocal cur
+        if cur:
+            cur.update(end=when, result=result, detail=detail)
+            out.append(cur)
+        cur = None
+    for e in sorted((e for e in events if e.get("vm") == vm_name), key=lambda e: e["time"]):
+        msg, t = e["message"], e["time"]
+        if mt := STARTED.match(msg):
+            close(t, "done")          # the next step of the same job
+            step = mt.group(1)
+            by = asked.pop(step, "")
+            if step == "cutover":       # a first cutover has no discard and resync before it
+                asked = {k: v for k, v in asked.items() if k not in ("discard-target", "resync")}
+            cur = {"step": step, "by": by, "start": t, "end": None, "result": "running", "detail": "", "count": 1}
+        elif FINISHED.match(msg):
+            close(t, "done")
+        elif mt := FAILED.match(msg):
+            close(t, "failed", mt.group(2))
+        elif mt := RESYNC_RETRY.match(msg):
+            close(t, "failed", mt.group(1))
+        elif STOPPED.match(msg):
+            close(t, "interrupted")
+        elif mt := REQUEST.match(msg):
+            who, action = mt.groups()
+            if action in ("cancel", "pause"):
+                close(t, "stopped", f"by {who}")
+                asked = {}
+            asked.update(dict.fromkeys(ASKED.get(action, ()), who))
+        elif mt := SCHEDULED.match(msg):
+            asked["cutover"] = mt.group(1)
+    if cur:
+        out.append(cur)
+    rows = []
+    for s in out:
+        last = rows[-1] if rows else None
+        plain = lambda x: x["step"] == "resync" and x["result"] == "done" and not x["by"]  # noqa: E731
+        if last and plain(last) and plain(s):
+            last["count"] += 1
+            last["end"], last["seconds"] = s["end"], last["seconds"] + s["end"] - s["start"]
+        else:
+            rows.append(dict(s, seconds=s["end"] - s["start"] if s["end"] else None))
+    return rows
 
 
 def _verify_text(cr):
@@ -107,6 +192,7 @@ def build(plan, events, providers, settings, version, vm_id=None, now=None):
         cr = v.get("cutover_result") or {}
         st = plan["vm_settings"].get(v["id"]) or {}
         tl = timeline(pev, v["name"])
+        cutovers = [dict(c, check=_verify_text(c)[1]) for c in (v.get("past_cutovers") or []) + ([cr] if cr else [])]
         mode, result = _verify_text(cr)
         rows.append({
             "id": v["id"], "name": v["name"], "os": v.get("os_type", ""), "status": v["status"],
@@ -119,10 +205,12 @@ def build(plan, events, providers, settings, version, vm_id=None, now=None):
             "downtime_seconds": cr.get("downtime_seconds"), "final_sync_seconds": cr.get("final_sync_seconds"),
             "final_verify": mode, "final_verify_result": result,
             "verify": cr.get("verify") or {}, "checks": v.get("checks") or [], "error": v.get("error") or "",
-            "rolled_back": any("Rollback" in t["label"] for t in tl), "timeline": tl,
+            "rolled_back": any("Rollback" in t["label"] for t in tl), "cutovers": cutovers,
+            "steps": steps(pev, v["name"]), "timeline": fold_resyncs(tl, lambda t: t["raw"]),
         })
     vm_names = {r["name"] for r in rows}
     audit = [e for e in sorted(pev, key=lambda e: e["time"]) if not vm_id or e.get("vm") in vm_names or not e.get("vm")]
+    audit = fold_resyncs(audit, lambda e: e["message"])
     rep = {
         "title": f"Migration report: {plan['name']}" + (f" ({rows[0]['name']})" if vm_id and rows else ""),
         "generated_at": now or time.time(), "tz": tzname, "version": version,
@@ -184,6 +272,10 @@ footer{{margin-top:30px;border-top:1px solid var(--line);padding-top:10px;color:
 
 def _e(x):
     return html.escape(str(x if x is not None else "-"))
+
+
+def _folded(row, t):
+    return f"{row['resyncs']} resyncs finished, the last at {t(row['until'])}" if row.get("resyncs") else ""
 
 
 def render_html(rep, pdf_note=False):
@@ -249,14 +341,29 @@ def render_html(rep, pdf_note=False):
         o.append("<table><tr><th>Check</th><th>Result</th><th>Detail</th></tr>" + "".join(
             f"<tr><td>{_e(c['name'])}</td><td class={_e(c['status'])}>{_e(c['status'])}</td><td>{_e(c.get('detail'))}</td></tr>"
             for c in v["checks"]) + "</table>" if v["checks"] else "<p class=sub>No prep-check results recorded.</p>")
+        if v["cutovers"]:
+            o.append("<h3>Cutovers</h3><table><tr><th>Completed</th><th>Target VM id</th><th>Downtime</th><th>Final sync</th>"
+                     "<th>Final verification</th><th>Rolled back</th></tr>" + "".join(
+                f"<tr><td>{t(c.get('completed_at'))}</td><td>{_e(c.get('target_vm_id') or '-')}</td>"
+                f"<td>{fmt_dur(c.get('downtime_seconds'))}</td><td>{fmt_dur(c.get('final_sync_seconds'))}</td>"
+                f"<td>{_e(c['check'])}</td><td>{t(c.get('rolled_back_at')) if c.get('rolled_back_at') else 'no'}</td></tr>"
+                for c in v["cutovers"]) + "</table>")
+        if v["steps"]:
+            o.append("<h3>Steps</h3><table><tr><th>Step</th><th>Asked by</th><th>Started</th><th>Ended</th><th>Duration</th>"
+                     "<th>Result</th></tr>" + "".join(
+                f"<tr><td>{_e(STEP_LABEL.get(s['step'], s['step']))}{' x ' + str(s['count']) if s['count'] > 1 else ''}</td>"
+                f"<td>{_e(s['by'] or 'automatic')}</td><td>{t(s['start'])}</td><td>{t(s['end'])}</td>"
+                f"<td>{'average ' if s['count'] > 1 else ''}{fmt_dur(s['seconds'] / s['count'] if s['seconds'] is not None else None)}</td>"
+                f"<td class='{'FAIL' if s['result'] == 'failed' else ''}'>{_e(s['result'])}{': ' + _e(s['detail']) if s['detail'] else ''}</td></tr>"
+                for s in v["steps"]) + "</table>")
         o.append("<h3>Timeline</h3>")
         o.append("<table><tr><th style='width:170px'>Time</th><th>Event</th><th>Detail</th></tr>" + "".join(
-            f"<tr><td>{t(x['time'])}</td><td class={_e(x['severity'])}>{_e(x['label'])}</td><td>{_e(x['detail'])}</td></tr>"
+            f"<tr><td>{t(x['time'])}</td><td class={_e(x['severity'])}>{_folded(x, t) or _e(x['label'])}</td><td>{_e(x['detail'])}</td></tr>"
             for x in v["timeline"]) + "</table>" if v["timeline"] else "<p class=sub>No events recorded for this VM.</p>")
         o.append("</section>")
     o.append("<h2>Audit trail</h2>" + ("<table><tr><th style='width:170px'>Time</th><th>Severity</th><th>VM</th><th>Message</th></tr>" + "".join(
         f"<tr><td>{t(e['time'])}</td><td class={_e(e['severity'])}>{_e(e['severity'])}</td><td>{_e(e.get('vm') or '-')}</td>"
-        f"<td>{_e(e['message'])}</td></tr>" for e in rep["events"]) + "</table>" if rep["events"]
+        f"<td>{_folded(e, t) or _e(e['message'])}</td></tr>" for e in rep["events"]) + "</table>" if rep["events"]
                                 else "<p class=sub>No events recorded.</p>"))
     o.append(f"<footer>ev2ahv appliance version {_e(rep['version'])}. Generated {t(rep['generated_at'])} ({_e(rep['tz'])}). "
              "Credentials and tokens are removed from this report.</footer></div></body></html>")
@@ -268,7 +375,8 @@ def render_html(rep, pdf_note=False):
 CSV_COLUMNS = ["plan", "plan_status", "vm", "status", "os", "target_vm_name", "target_vm_id", "size_bytes", "copied_bytes",
                "final_sync_sent_bytes", "resyncs", "downtime_seconds", "final_sync_seconds", "final_verify",
                "final_verify_result", "cutover_completed_utc", "power_check", "ip_reachable", "rolled_back",
-               "prep_checks_pass", "prep_checks_warn", "prep_checks_fail", "error"]
+               "prep_checks_pass", "prep_checks_warn", "prep_checks_fail", "error",
+               "rolled_back_downtime_seconds"]
 
 
 def _cell(x):
@@ -289,5 +397,7 @@ def render_csv(rep):
             v["total_bytes"], v["copied_bytes"], v["final_sync_sent_bytes"], v["resyncs"], v["downtime_seconds"],
             v["final_sync_seconds"], v["final_verify"] if v["final_verify"] != "-" else "", v["final_verify_result"] if v["final_verify"] != "-" else "",
             done, v["verify"].get("power", ""), v["verify"].get("reachable", ""), "yes" if v["rolled_back"] else "no",
-            c["PASS"], c["WARN"], c["FAIL"], v["error"]]])
+            c["PASS"], c["WARN"], c["FAIL"], v["error"],
+            "; ".join(str(x["downtime_seconds"]) for x in v["cutovers"]
+                      if x.get("rolled_back_at") and x.get("downtime_seconds") is not None)]])
     return buf.getvalue()

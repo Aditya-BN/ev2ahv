@@ -52,6 +52,12 @@ Take an item by posting its ID on the shared board (see [AGENTS.md](../AGENTS.md
 
 ## Done (recent)
 
+- 2026-12-31: migration report history (branch adit/report-history, not released). The report and the plan's Events read only the
+  newest events of the whole appliance, so the resyncs of a plan that waits for weeks pushed out its start and earlier cutovers.
+  They now read the plan's own events since it was created. A rollback keeps the numbers of the cutover (`past_cutovers`). New
+  per VM: a table of all cutovers and a table of steps (who asked, start, end, duration, result). Runs of routine resyncs are one
+  line. Checked on the archived database of appliance-2 (14,487 events, 7,170 resyncs). Open: events of a renamed plan stay under
+  the old name, so its report starts at the rename.
 - 2026-12-23: second review of 0.3.11: webhooks follow no redirect and check the address before connecting; stored passwords (guest, mail, directory) are asked for again when the address, port or encryption changes; staging disks stay offline and locked while they are cloned; a plan whose disk cleanup failed can be deleted again; Health knows the system disk from the guest side.
 
 - 2026-12-23: 0.3.11 fixes done in code and tests (branch adit/fix-0.3.11), tested in the lab (D31), released as v0.3.11: root-only working directory for the upgrade tool, one lock and a record for staging disk changes, stored engine names, lost updates in the server, guest prep checks, secrets kept out of files and support bundles, webhook targets, cleanup and error reporting. The product guide was rebuilt for 0.3.11.

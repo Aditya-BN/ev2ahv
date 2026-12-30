@@ -879,8 +879,7 @@ def prep_script_any(os_type: str = "linux", who=Depends(user)):
 
 @app.get("/api/v2/plans/{pid}/events")
 def plan_events(pid: str, who=Depends(user)):
-    name = _plan(pid)["name"]
-    ev = [e for e in store.events(2000) if e["plan"] == name]
+    ev = store.plan_events(_plan(pid), 2000)
     return {"entities": ev, "total": len(ev)}
 
 
@@ -893,9 +892,13 @@ def plan_report(pid: str, format: str = "html", vm: Optional[str] = None, who=De
     doc = _plan_out(_plan(pid)).model_dump()
     if vm and not any(v["id"] == vm for v in doc["vms"]):
         raise HTTPException(404, "VM not in this plan")
-    doc["started_by"] = (_plan(pid)).get("started_by")
+    raw = _plan(pid)
+    doc["started_by"] = raw.get("started_by")
+    past = {v["id"]: v.get("past_cutovers") for v in raw["vms"]}
+    for v in doc["vms"]:
+        v["past_cutovers"] = past.get(v["id"]) or []
     known = [store.secret(o) for (o,) in store.db.execute("SELECT owner FROM secrets")]
-    rep = reportlib.redacted(reportlib.build(doc, store.events(5000), [_provider_out(p).model_dump() for p in store.all("provider")],
+    rep = reportlib.redacted(reportlib.build(doc, store.plan_events(raw), [_provider_out(p).model_dump() for p in store.all("provider")],
                                              current_settings(), __version__, vm_id=vm), known)
     import re as _re
     safe = lambda x: _re.sub(r"[^\w.-]", "_", x)  # noqa: E731

@@ -108,6 +108,13 @@ class Store:
             self.db.execute("INSERT INTO events(time,severity,plan,vm,message) VALUES(?,?,?,?,?)",
                             (time.time(), severity, plan, vm, message))
 
+    def plan_events(self, plan, limit=-1):
+        """The events of one plan, newest first, all of them by default. Other plans, and the resyncs of a plan that waits
+        for weeks, do not push its history out. Older events belong to a deleted plan that had the same name."""
+        rows = self.db.execute("SELECT time,severity,plan,vm,message FROM events WHERE plan=? AND time>=? "
+                               "ORDER BY id DESC LIMIT ?", (plan["name"], (plan.get("created_at") or 0) - 1, limit))
+        return [dict(zip(("time", "severity", "plan", "vm", "message"), r)) for r in rows]
+
     def events(self, limit=500):
         rows = self.db.execute("SELECT time,severity,plan,vm,message FROM events ORDER BY id DESC LIMIT ?", (limit,))
         return [dict(zip(("time", "severity", "plan", "vm", "message"), r)) for r in rows]
