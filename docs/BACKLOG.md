@@ -52,6 +52,11 @@ Take an item by posting its ID on the shared board (see [AGENTS.md](../AGENTS.md
 
 ## Done (recent)
 
+- 2026-12-28: everRun license check (branch adit/everrun-license-check, not released). With an expired license everRun starts
+  no stopped VM; 0.3.11 found out only after a rollback had powered off the AHV VM (lab, 2026-12-24). Now prep-check shows it,
+  cutover stops before the source is shut down (unless forced), and rollback stops before the AHV VM is powered off. Unit tests,
+  and the check itself run read only against the lab everRun with its expired trial. A full cutover or rollback with it, and the
+  answer of a valid license, are not tested yet.
 - 2026-12-23: second review of 0.3.11: webhooks follow no redirect and check the address before connecting; stored passwords (guest, mail, directory) are asked for again when the address, port or encryption changes; staging disks stay offline and locked while they are cloned; a plan whose disk cleanup failed can be deleted again; Health knows the system disk from the guest side.
 
 - 2026-12-23: 0.3.11 fixes done in code and tests (branch adit/fix-0.3.11), tested in the lab (D31), released as v0.3.11: root-only working directory for the upgrade tool, one lock and a record for staging disk changes, stored engine names, lost updates in the server, guest prep checks, secrets kept out of files and support bundles, webhook targets, cleanup and error reporting. The product guide was rebuilt for 0.3.11.

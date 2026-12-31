@@ -217,7 +217,7 @@ class Safety(unittest.TestCase):
         class FakePrism:
             def power(self, vm, action): calls.append(action)
             def vm(self, vm): return {"powerState": power_state}
-        m.prism, m.dry_run = FakePrism(), False
+        m.prism, m.dry_run, m.p = FakePrism(), False, {"source": {}}
         m.lock = lambda: None
         m._source_power = lambda action: calls.append("source-" + action) or source_status
         kv = {"target_vm": "t"}

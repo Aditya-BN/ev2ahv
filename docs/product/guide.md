@@ -540,6 +540,7 @@ Prep-check runs when the plan starts and again as the first step of every cutove
 | Target VM name | No VM with that name exists (the plan's own earlier copy after a rollback is allowed) |
 | Writer VM, Writer ssh and helper | The appliance can hot-add and write staging disks |
 | Source disk | Each disk is readable on the node |
+| everRun license | everRun may start stopped VMs. With an expired license it refuses, so a rollback could not start the source: FAIL, or WARN when the source stays off after a rollback |
 
 **Guest checks, Linux.** Boot driver for the chosen bus in the initramfs; `virtio_pci`; `fstab`, `crypttab` and the kernel's `root=` use UUID, label or LVM, not device names; the LVM devices file; each NIC pinned by MAC or matched by MAC; firmware equals the plan's; Stratus packages present (WARN, removed by cleanup); prepared.
 
@@ -681,7 +682,7 @@ For your own check, write a manifest of checksums for a representative directory
 
 ## 8.6 Rollback
 
-Choose **Rollback** on a Completed VM. ev2ahv powers the AHV VM off, waits until Prism reports it off, then starts the source on everRun. Nothing is deleted. The console states the cost: **data written on AHV after cutover is not copied back.**
+Choose **Rollback** on a Completed VM. ev2ahv powers the AHV VM off, waits until Prism reports it off, then starts the source on everRun. It first checks that the everRun license allows the start; if not, it stops and leaves the AHV VM running. Nothing is deleted. The console states the cost: **data written on AHV after cutover is not copied back.**
 
 Use it when the VM does not boot, the network is wrong, or the application fails an acceptance test shortly after cutover. If users have already worked on AHV, a rollback loses their changes; copy them out first.
 

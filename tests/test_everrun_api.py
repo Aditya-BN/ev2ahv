@@ -38,6 +38,28 @@ class AvailabilityTest(unittest.TestCase):
         self.assertEqual(e.calls, ["supernova"])
 
 
+class LicenseTest(unittest.TestCase):
+    """The values of an expired trial are from the lab (2026-12-24)."""
+
+    def license(self, panel, lic=""):
+        e = FakeEverRun()
+        e.call = lambda target, body: ET.fromstring(f"<response><supernova><license id='license:o1'>{lic}</license>"
+                                                    f"<licensepanel>{panel}</licensepanel></supernova></response>")
+        return e.license()
+
+    def test_expired_trial(self):
+        self.assertEqual(self.license("<startvms-allowed>false</startvms-allowed>",
+                                      "<type>trial</type><expires>true</expires><expiration>1798043507701</expiration>"),
+                         {"start_allowed": False, "type": "trial", "expires": 1798043507})
+
+    def test_valid_license_without_an_end(self):
+        self.assertEqual(self.license("<startvms-allowed>true</startvms-allowed>", "<expires>false</expires>"
+                                      "<expiration>5</expiration>"), {"start_allowed": True, "type": "", "expires": None})
+
+    def test_not_reported(self):
+        self.assertEqual(FakeEverRun().license(), {"start_allowed": None, "type": "", "expires": None})
+
+
 class FillTest(unittest.TestCase):
     def setUp(self):
         from ev2ahv_server import live
