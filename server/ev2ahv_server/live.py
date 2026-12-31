@@ -484,6 +484,12 @@ def cutover_summary(r, now=None):
     return out
 
 
+def keep_cutover(v, now=None):
+    """A rollback clears cutover_result (the VM is no longer cut over). Its numbers stay for the migration report."""
+    if v.get("cutover_result"):
+        v.setdefault("past_cutovers", []).append(dict(v["cutover_result"], rolled_back_at=now or time.time()))
+
+
 # ------------------------------------------------------------------ jobs and the worker loop
 
 SEED_WAITS = "waiting for another seed"
@@ -887,4 +893,5 @@ class Live:
 
     @staticmethod
     def _rolled_back(p, v, r):
+        keep_cutover(v)
         v.update(status="Ready to Cutover", rolled_back=True, last_sync_at=0, cutover_result=None)

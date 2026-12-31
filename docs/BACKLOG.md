@@ -52,7 +52,13 @@ Take an item by posting its ID on the shared board (see [AGENTS.md](../AGENTS.md
 
 ## Done (recent)
 
-- 2026-12-28: everRun license check (branch adit/everrun-license-check, not released). With an expired license everRun starts
+- 2026-12-31: migration report history (not released). The report and the plan's Events read only the
+  newest events of the whole appliance, so the resyncs of a plan that waits for weeks pushed out its start and earlier cutovers.
+  They now read the plan's own events since it was created. A rollback keeps the numbers of the cutover (`past_cutovers`). New
+  per VM: a table of all cutovers and a table of steps (who asked, start, end, duration, result). Runs of routine resyncs are one
+  line. Checked on the archived database of appliance-2 (14,487 events, 7,170 resyncs). Open: events of a renamed plan stay under
+  the old name, so its report starts at the rename.
+- 2026-12-28: everRun license check (not released). With an expired license everRun starts
   no stopped VM; 0.3.11 found out only after a rollback had powered off the AHV VM (lab, 2026-12-24). Now prep-check shows it,
   cutover stops before the source is shut down (unless forced), and rollback stops before the AHV VM is powered off. Unit tests,
   and the check itself run read only against the lab everRun with its expired trial. A full cutover or rollback with it, and the

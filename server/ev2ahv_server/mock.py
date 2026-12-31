@@ -202,6 +202,8 @@ def simulate(store, lock, finish, bump):
                             ev("info", "Resync before the scheduled cutover done (mock)")
                         dirty = dirty or act != "wait"
                     elif s == "Rolling Back" and age > 10:
+                        if v.get("cutover_result"):
+                            v.setdefault("past_cutovers", []).append(dict(v["cutover_result"], rolled_back_at=time.time()))
                         v["status"], v["rolled_back"], v["cutover_result"] = "Ready to Cutover", True, None
                         v.pop("cleanup_done", None)
                         off = ((p.get("vm_settings") or {}).get(v["id"]) or {}).get("rollback_source") == "leave_off"

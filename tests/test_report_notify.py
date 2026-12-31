@@ -87,6 +87,74 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("hunter2", report.render_csv(build()))
 
 
+def ev(*rows, vm="web01"):
+    return [{"time": T0 + t, "severity": "info", "plan": "wave1", "vm": vm, "message": msg} for t, msg in rows]
+
+
+class HistoryTest(unittest.TestCase):
+    """Who ran what, when and for how long, also after weeks of resyncs and after a rollback."""
+
+    def test_steps_with_who_duration_and_result(self):
+        rows = ev((0, "seed started"), (100, "seed finished"), (200, "alice: cutover web01"), (201, "cutover started"),
+                  (301, "cutover finished"), (400, "bob: rollback web01"), (401, "rollback started"), (411, "rollback finished"),
+                  (500, "resync started"), (510, "resync failed: no answer"), (600, "alice: cutover web01"),
+                  (601, "discard-target started"), (604, "resync started"), (664, "cutover started"),
+                  (700, "cutover interrupted by a service stop; it resumes on restart"), (720, "cutover started"),
+                  (800, "discard-target + resync + cutover finished"), (900, "resync started"), (905, "bob: pause web01"))
+        self.assertEqual([(s["step"], s["by"], s["seconds"], s["result"]) for s in report.steps(rows, "web01")], [
+            ("seed", "", 100, "done"), ("cutover", "alice", 100, "done"), ("rollback", "bob", 10, "done"),
+            ("resync", "", 10, "failed"), ("discard-target", "alice", 3, "done"), ("resync", "alice", 60, "done"),
+            ("cutover", "alice", 36, "interrupted"), ("cutover", "", 80, "done"), ("resync", "", 5, "stopped")])
+
+    def test_scheduled_cutover_and_running_step(self):
+        rows = ev((0, "alice scheduled the cutover of web01 for 2026-12-05 01:00 WIB"), (50, "cutover started"))
+        s, = report.steps(rows, "web01")
+        self.assertEqual((s["by"], s["end"], s["seconds"], s["result"]), ("alice", None, None, "running"))
+
+    def test_routine_resyncs_are_one_row(self):
+        rows = [r for i in range(500) for r in ev((i * 100, "resync started"), (i * 100 + 40, "resync finished"))]
+        rows += ev((60000, "resync started"), (60010, "resync failed: no answer"))
+        got = report.steps(rows, "web01")
+        self.assertEqual([(s["count"], s["seconds"], s["result"]) for s in got], [(500, 20000, "done"), (1, 10, "failed")])
+        folded = report.fold_resyncs(rows, lambda e: e["message"])
+        self.assertEqual([(r["message"], r.get("resyncs")) for r in folded],
+                         [("resync started", 500), ("resync started", None), ("resync failed: no answer", None)])
+
+    def test_every_cutover_is_listed_with_its_numbers(self):
+        old = {"completed_at": T0 + 500, "target_vm_id": "tvm-0", "downtime_seconds": 596.5, "final_verify": "full",
+               "final_verified_rounds": 1, "rolled_back_at": T0 + 600}
+        plan = dict(PLAN, vms=[dict(PLAN["vms"][0], past_cutovers=[old])])
+        rep = report.build(plan, EVENTS, PROVIDERS, {}, "9.9.9")
+        self.assertEqual([c["downtime_seconds"] for c in rep["vms"][0]["cutovers"]], [596.5, 120.0])
+        h = report.render_html(rep)
+        self.assertIn("9m 56s", h)
+        self.assertIn("tvm-0", h)
+        rows = list(csv.reader(io.StringIO(report.render_csv(rep))))
+        self.assertEqual(rows[1][-1], "596.5")
+
+    def test_rollback_keeps_the_numbers(self):
+        from ev2ahv_server import live
+        v = {"status": "Rolling Back", "cutover_result": {"downtime_seconds": 596.5}}
+        live.Live._rolled_back({}, v, None)
+        self.assertIsNone(v["cutover_result"])
+        self.assertEqual(v["past_cutovers"][0]["downtime_seconds"], 596.5)
+        live.Live._rolled_back({}, v, None)       # a retried rollback adds nothing
+        self.assertEqual(len(v["past_cutovers"]), 1)
+
+    def test_other_plans_do_not_push_the_history_out(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(store_mod, "_fernet", lambda: None):
+            st = store_mod.Store(os.path.join(d, "s.db"))
+            add = lambda t, plan, msg: st.db.execute(  # noqa: E731
+                "INSERT INTO events(time,severity,plan,vm,message) VALUES(?,?,?,?,?)", (t, "info", plan, None, msg))
+            add(T0 - 500, "wave1", "from a deleted plan of the same name")
+            add(T0, "wave1", "alice started plan wave1")
+            for i in range(6000):
+                add(T0 + i, "other", "resync started")
+            got = [e["message"] for e in st.plan_events({"name": "wave1", "created_at": T0 - 100})]
+            st.db.close()
+        self.assertEqual(got, ["alice started plan wave1"])
+
+
 class FakeSmtp(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
